@@ -257,6 +257,11 @@ Trace lines redact before they write. `redact_argv` keeps the program's basename
 
 **Limit.** Redaction matches flag names and credential shapes. A free-form secret with no credential shape — a passphrase in an ordinary message, a value under an unremarkable flag name — is not guaranteed to be masked. Treat `debug.log` as sensitive: review it before attaching it to an issue. The full runbook is `docs/debug-trace.md`.
 
+## Testing
+
+Acceptance scenarios, the output to expect, and a pass/fail sheet are in
+[`docs/uat/`](docs/uat/README.md).
+
 ## Development
 
 Run the test suite: (verified: .github/workflows/test.yml runs the same suite)
