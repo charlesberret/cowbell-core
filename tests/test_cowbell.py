@@ -4468,6 +4468,7 @@ class PickerEdit(unittest.TestCase):
         self.state.mkdir()
         self.catalog = self.cfg / "harnesses.toml"
         shutil.copy2(self.SEED, self.catalog)
+        (self.state / "seed-fill.json").write_text(json.dumps({"schema": 1, "ids": ["devin", "droid"]}) + "\n")
         self.env = {"COWBELL_CONFIG_DIR": str(self.cfg), "COWBELL_STATE_DIR": str(self.state)}
         self.saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
