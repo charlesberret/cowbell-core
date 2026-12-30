@@ -1,4 +1,5 @@
 """Every user-facing subcommand answers --help with exit 0 and a cowbell usage line."""
+
 from __future__ import annotations
 
 import argparse
@@ -154,22 +155,18 @@ class TopLevelHelp(unittest.TestCase):
         if not TOP_SNAPSHOT.is_file():
             SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
             TOP_SNAPSHOT.write_text(got, encoding="utf-8")
-            self.fail(
-                f"missing snapshot; wrote {TOP_SNAPSHOT.relative_to(ROOT)}\n"
-                f"regenerate: {REGEN_CMD}"
-            )
+            self.fail(f"missing snapshot; wrote {TOP_SNAPSHOT.relative_to(ROOT)}\nregenerate: {REGEN_CMD}")
         want = normalize_help(TOP_SNAPSHOT.read_text(encoding="utf-8"))
         if got != want:
-            diff = "".join(difflib.unified_diff(
-                want.splitlines(keepends=True),
-                got.splitlines(keepends=True),
-                fromfile=str(TOP_SNAPSHOT),
-                tofile="current",
-            ))
-            self.fail(
-                f"top-level --help differs from {TOP_SNAPSHOT.relative_to(ROOT)}\n"
-                f"{diff}\nregenerate: {REGEN_CMD}"
+            diff = "".join(
+                difflib.unified_diff(
+                    want.splitlines(keepends=True),
+                    got.splitlines(keepends=True),
+                    fromfile=str(TOP_SNAPSHOT),
+                    tofile="current",
+                )
             )
+            self.fail(f"top-level --help differs from {TOP_SNAPSHOT.relative_to(ROOT)}\n{diff}\nregenerate: {REGEN_CMD}")
         self.assertIsNone(PLACEHOLDER_RE.search(text))
 
 
@@ -235,7 +232,6 @@ class PythonVersionTrap(unittest.TestCase):
 
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None):
-    HelpEnv.setup()
     suite = unittest.TestSuite()
     suite.addTests(loader.loadTestsFromTestCase(TopLevelHelp))
     suite.addTests(loader.loadTestsFromTestCase(PythonVersionTrap))
