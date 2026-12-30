@@ -14,6 +14,10 @@ ignore = ["F401", "F541", "F811"]
 exclude = [
   "cowbell.py",
   "tests/test_cowbell.py",
+  "tests/test_errors_catalog.py",
   "tests/test_packaging.py",
   "tests/test_pty.py",
+  "tests/test_rc_breaker.py",
+  "tests/test_rc_redact.py",
+  "tests/test_seed_catalog.py",
 ]

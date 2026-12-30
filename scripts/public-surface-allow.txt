@@ -8,3 +8,10 @@
 \bUTF-[0-9]+\b
 \bSHA-[0-9]+\b
 \bCVE(?:-[0-9]+)+\b
+\bISO-[0-9]+\b
+# Regex character classes, and the seed catalog test's own home-path patterns.
+A-Z0-9
+/[U]sers/\[A-Za-z0-9
+/[h]ome/\[a-z\]
+# A made-up token the debug trace tests must redact.
+sk-canaryAAAA1111
