@@ -135,9 +135,11 @@ red    = ["--always-approve"]
 # 2026-12-30: codex permission profiles (default_permissions) do not compose with
 # the older sandbox settings — a --sandbox flag, or sandbox_mode in any loaded
 # config, makes codex ignore the profile (learn.chatgpt.com/docs/permissions).
-# These lanes keep --sandbox: it is an OS wall while profiles are beta, and the
-# launcher says a profile is ignored. To let your profile govern a lane instead,
-# empty its argv here or in your own copy of this catalog: green = [].
+# These lanes keep --sandbox: it is an OS wall while profiles are beta, and
+# lane_caveat() reports when a profile is ignored. green = [] hands the lane to
+# your profile — only for setups that set default_permissions and no
+# sandbox_mode in any config: with neither, codex falls back to workspace-write
+# in a trusted directory, so green would stop being read-only.
 green  = ["--sandbox", "read-only"]
 yellow = ["--sandbox", "workspace-write"]
 red    = ["--dangerously-bypass-approvals-and-sandbox"]

@@ -1,9 +1,12 @@
 """lane_caveat(): the one-line caveat a codex argv implies.
 
 Codex permission profiles (default_permissions) do not compose with the older
-sandbox settings: --sandbox, or sandbox_mode in any loaded config (a -c
-override counts), makes codex ignore the profile — and danger-full-access or
---yolo removes the sandbox outright (learn.chatgpt.com/docs/permissions).
+sandbox settings (learn.chatgpt.com/docs/permissions). resolve_permission_config
+(codex-rs config/src/permission_config.rs) decides for argv: a --sandbox/-s flag,
+--yolo or the bypass flag wins outright; else -c default_permissions wins over
+any sandbox_mode (the built-in :danger-full-access still means no sandbox);
+else -c sandbox_mode decides. --approve-for-me appends
+sandbox_mode="workspace-write" to the session flags.
 """
 import sys
 import tomllib
@@ -77,6 +80,52 @@ class LaneCaveat(unittest.TestCase):
     def test_other_config_keys_say_nothing(self):
         self.assertEqual(self.caveat(["-c", "model_reasoning_effort=high"]), "")
         self.assertEqual(self.caveat(["-c", "projects./tmp/x.sandbox_mode=read-only"]), "")
+
+    def test_config_keys_are_never_unquoted(self):
+        # config_override.rs trims the -c key but never unquotes it:
+        # `"sandbox_mode"=read-only` sets no sandbox_mode.
+        self.assertEqual(self.caveat(["-c", '"sandbox_mode"=read-only']), "")
+        self.assertEqual(self.caveat(["-c", "'sandbox_mode'=read-only"]), "")
+        self.assertEqual(self.caveat(["-c", '"default_permissions"=x']), "")
+        self.assertEqual(self.caveat(["-c", " sandbox_mode = read-only "]), PROFILES)
+
+    def test_session_profile_beats_config_sandbox_mode(self):
+        # resolve_permission_config: session-flags default_permissions wins over
+        # any sandbox_mode — whichever order the -c pairs come in.
+        self.assertEqual(self.caveat(["-c", "default_permissions=proj-edit",
+                                      "-c", "sandbox_mode=read-only"]), "")
+        self.assertEqual(self.caveat(["-c", "sandbox_mode=read-only",
+                                      "-c", "default_permissions=proj-edit"]), "")
+        self.assertEqual(self.caveat(["-c", "default_permissions=proj-edit",
+                                      "-c", "sandbox_mode=danger-full-access"]), "")
+        # But not over a sandbox flag: the override wins outright, either order.
+        self.assertEqual(self.caveat(["-c", "default_permissions=proj-edit",
+                                      "--sandbox", "read-only"]), PROFILES)
+        self.assertEqual(self.caveat(["--sandbox", "read-only",
+                                      "-c", "default_permissions=proj-edit"]), PROFILES)
+        self.assertEqual(self.caveat(["--yolo",
+                                      "-c", "default_permissions=proj-edit"]), NO_SANDBOX)
+
+    def test_builtin_danger_profile_is_no_sandbox(self):
+        self.assertEqual(self.caveat(["-c", "default_permissions=:danger-full-access"]),
+                         NO_SANDBOX)
+        self.assertEqual(self.caveat(["-c", 'default_permissions=":danger-full-access"']),
+                         NO_SANDBOX)
+        self.assertEqual(self.caveat(["-c", "default_permissions=:read-only"]), "")
+        self.assertEqual(self.caveat(["-c", "default_permissions=proj-edit"]), "")
+
+    def test_approve_for_me_is_a_session_sandbox_override(self):
+        # take_auto_review_config_overrides appends sandbox_mode="workspace-write"
+        # to the -c layer — after the user's own -c strings — never the flag-level
+        # override, so session-flags default_permissions still outranks it.
+        self.assertEqual(self.caveat(["--approve-for-me"]), PROFILES)
+        self.assertEqual(self.caveat(["--not-so-yolo"]), PROFILES)
+        self.assertEqual(self.caveat(["-c", "default_permissions=proj-edit",
+                                      "--approve-for-me"]), "")
+        self.assertEqual(self.caveat(["--approve-for-me",
+                                      "-c", "default_permissions=proj-edit"]), "")
+        self.assertEqual(self.caveat(["-c", "sandbox_mode=danger-full-access",
+                                      "--approve-for-me"]), PROFILES)
 
     def test_no_sandbox_words_is_silent(self):
         self.assertEqual(self.caveat([]), "")

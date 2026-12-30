@@ -5358,36 +5358,64 @@ def _codex_sandbox_effect(mode: str) -> str:
     return ""
 
 
-def _codex_config_sandbox(pair: str) -> str | None:
-    """The sandbox effect of a `-c`/`--config` `key=value` override — only a top-level
-    `sandbox_mode` counts for the profile caveat — or None when the pair sets
-    another key."""
+def _codex_option(w: str) -> tuple[str, str | None]:
+    """One argv word → (option, attached value): the `--name=value`, `-x=value` and
+    glued `-xvalue` spellings codex's clap flags accept, or (word, None) when
+    nothing is attached."""
+    if w.startswith("--"):
+        opt, sep, val = w.partition("=")
+        return opt, val if sep else None
+    if w.startswith("-") and len(w) > 2:
+        val = w[2:]
+        return w[:2], val[1:] if val.startswith("=") else val
+    return w, None
+
+
+def _codex_session_override(pair: str) -> tuple[str, str] | None:
+    """A `-c`/`--config` `key=value` session override → (key, value) for the two
+    selectors the profile caveat reads, `sandbox_mode` and `default_permissions`,
+    or None for any other key. Codex splits on the first `=` and trims the key but
+    never unquotes it — `"sandbox_mode"=read-only` sets nothing — while the value
+    parses as TOML, falling back to a quote-stripped literal (codex-rs
+    utils/cli/config_override.rs)."""
     key, sep, val = pair.partition("=")
-    if not sep or key.strip().strip("\"'") != "sandbox_mode":
+    key = key.strip()
+    if not sep or key not in ("sandbox_mode", "default_permissions"):
         return None
-    return _codex_sandbox_effect(val.strip().strip("\"'"))
+    return key, val.strip().strip("\"'")
 
 
 def lane_caveat(h: dict, argv: list[str]) -> str:
     """A one-line caveat implied by the agent-side argv, "" when there is nothing to say.
 
     Codex permission profiles (`default_permissions`) do not compose with the older
-    sandbox settings: a `--sandbox` flag — or `sandbox_mode` in any loaded config,
-    including a `-c`/`--config` override — makes codex ignore the profile entirely.
-    A flag sets `sandbox_mode_override`, which codex resolves as
-    `sandbox_mode_override.or(self.sandbox_mode)`, so a flag outranks `-c`
-    `sandbox_mode` wherever they sit in argv (codex-rs `derive_permission_profile`);
-    `--yolo` and the bypass flag stand as a `danger-full-access` override on
-    presence alone. Decided from the argv cowbell is about to pass, so a wrapper's
-    own baked-in flags stay invisible; words after `--` are positional, not
-    options, and flag words match whole argv entries only. An unreadable or
-    unknown mode says nothing rather than imply a sandbox that may not be there.
+    sandbox settings; `resolve_permission_config` (codex-rs
+    config/src/permission_config.rs) picks one by precedence, which for argv reads:
+    a `--sandbox`/`-s` flag, `--yolo` or the bypass flag sets `sandbox_mode_override`
+    and wins outright; else a `default_permissions` among the `-c`/`--config`
+    session flags wins over any `sandbox_mode`, so the profile governs — say
+    nothing, except the built-in `:danger-full-access`, which removes the sandbox;
+    else a session `sandbox_mode` decides. `--approve-for-me` (`--not-so-yolo`)
+    appends `sandbox_mode="workspace-write"` to those session flags after the
+    user's own `-c` strings (codex-rs utils/cli
+    `take_auto_review_config_overrides`), so it reads as a session `sandbox_mode`
+    that `-c sandbox_mode` cannot outrank — `-c default_permissions` still can.
+    A managed `allowed_permission_profiles` requirement is the one documented
+    exception: it keeps profiles in force where this says they are ignored.
+
+    Decided from the argv cowbell is about to pass, so a wrapper's own baked-in
+    flags stay invisible; words after `--` are positional, not options. An empty
+    caveat is not evidence of a sandbox: config.toml and a `--profile` selection
+    are never read, and an unreadable or unknown mode says nothing rather than
+    imply a sandbox that may not be there.
     """
     if h.get("kind") != "codex":
         return ""
-    bypass = False           # --yolo / the bypass flag removes the sandbox on presence
-    flag: str | None = None  # the last --sandbox/-s effect; "" = the mode never read
-    cfg: str | None = None   # the last -c/--config sandbox_mode effect
+    bypass = False               # --yolo / the bypass flag: danger-full-access on presence
+    auto = False                 # --approve-for-me appends sandbox_mode="workspace-write" last
+    flag: str | None = None      # the last --sandbox/-s effect; "" = the mode never read
+    cfg: str | None = None       # the last -c/--config sandbox_mode effect
+    profile: str | None = None   # the last -c/--config default_permissions value
     args = [str(a) for a in argv or []]
     i = 0
     while i < len(args):
@@ -5395,40 +5423,32 @@ def lane_caveat(h: dict, argv: list[str]) -> str:
         i += 1
         if w == "--":
             break
-        if w in ("--dangerously-bypass-approvals-and-sandbox", "--yolo"):
+        opt, val = _codex_option(w)
+        if opt in ("--sandbox", "-s", "-c", "--config") and val is None \
+                and i < len(args) and not args[i].startswith("-"):
+            val = args[i]
+            i += 1
+        if opt in ("--dangerously-bypass-approvals-and-sandbox", "--yolo"):
             bypass = True
-            continue
-        if w in ("--sandbox", "-s"):
-            flag = ""
-            if i < len(args) and not args[i].startswith("-"):
-                flag = _codex_sandbox_effect(args[i])
-                i += 1
-            continue
-        if w.startswith("--sandbox="):
-            flag = _codex_sandbox_effect(w.split("=", 1)[1])
-            continue
-        if w.startswith("-s") and not w.startswith("--"):
-            flag = _codex_sandbox_effect(w[3:] if w.startswith("-s=") else w[2:])
-            continue
-        if w in ("-c", "--config"):
-            if i < len(args) and not args[i].startswith("-"):
-                got = _codex_config_sandbox(args[i])
-                if got is not None:
-                    cfg = got
-                i += 1
-        elif w.startswith("--config="):
-            got = _codex_config_sandbox(w.split("=", 1)[1])
+        elif opt in ("--approve-for-me", "--not-so-yolo"):
+            auto = True
+        elif opt in ("--sandbox", "-s"):
+            flag = _codex_sandbox_effect(val or "")
+        elif opt in ("-c", "--config") and val is not None:
+            got = _codex_session_override(val)
             if got is not None:
-                cfg = got
-        elif w.startswith("-c") and not w.startswith("--"):
-            pair = w[3:] if w.startswith("-c=") else w[2:]
-            got = _codex_config_sandbox(pair)
-            if got is not None:
-                cfg = got
+                if got[0] == "sandbox_mode":
+                    cfg = _codex_sandbox_effect(got[1])
+                else:
+                    profile = got[1]
+    if auto:  # appended after the user's -c strings: decides that layer's sandbox_mode
+        cfg = "sandboxed"
     if bypass or flag == "nosandbox":
         return "codex runs with no sandbox"
     if flag is not None:  # a flag sets sandbox_mode_override: -c cannot reach it
         return "codex permission profiles are ignored" if flag == "sandboxed" else ""
+    if profile is not None:  # session-flags default_permissions outranks any sandbox_mode
+        return "codex runs with no sandbox" if profile == ":danger-full-access" else ""
     if cfg == "nosandbox":
         return "codex runs with no sandbox"
     if cfg == "sandboxed":
