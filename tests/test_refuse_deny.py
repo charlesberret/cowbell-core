@@ -133,6 +133,36 @@ class RefuseLostDeny(unittest.TestCase):
                 hm.sheet_edit(self.cat, self.claude, sp, key, self.root, set())
                 self.assertEqual(getattr(sp, key), empty)
 
+    def test_only_a_blank_field_gives_up_its_value(self):
+        with mock.patch.object(hm, "tui_ok", return_value=False):
+            with mock.patch("builtins.input", side_effect=EOFError):
+                self.assertEqual(hm.ask("", "Bash", blank=True), "Bash")
+            with mock.patch("builtins.input", return_value=""):
+                self.assertEqual(hm.ask("", "Bash"), "Bash")
+        r, w = os.openpty()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        setraw = tty.setraw
+
+        def raw_then_type(fd, when):
+            setraw(fd, when)
+            os.write(r, b"\x15\r")
+        with mock.patch.object(tty, "setraw", raw_then_type), mock.patch.object(sys, "stdin") as stdin, \
+             contextlib.redirect_stdout(io.StringIO()):
+            stdin.fileno.return_value = w
+            self.assertEqual(hm.line_input("", "Bash"), "Bash")
+
+    def test_catalog_check_warns_of_a_list_with_no_flag(self):
+        seed = (Path(__file__).resolve().parent.parent / "harnesses.toml").read_text()
+        for line, seen in (('tools_deny = "Bash"\n', True), ("", False)):
+            Path(self.root, "cfg", "harnesses.toml").write_text(seed.replace('id = "codex"\n', 'id = "codex"\n' + line, 1))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                 mock.patch.object(hm, "installed", return_value=False), contextlib.suppress(SystemExit):
+                hm.cmd_catalog_check(hm.load_catalog())
+            with self.subTest(line=line):
+                self.assertEqual("harness codex: tools_deny has no tools_deny_flag" in out.getvalue(), seen, out.getvalue())
+
     def new(self, h, **kw):
         out = io.StringIO()
         live = mock.Mock()

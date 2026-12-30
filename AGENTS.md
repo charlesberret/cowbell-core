@@ -44,7 +44,7 @@ python3 -m unittest discover -s tests    # what CI runs (Python 3.11)
 python3 -m pytest tests/ -q              # also works; suite takes ~50 s
 ```
 
-(verified: `python3 -m unittest discover -s tests` → "Ran 682 tests", "OK";
+(verified: `python3 -m unittest discover -s tests` → "Ran 684 tests", "OK";
 `.github/workflows/test.yml:15` runs the same command; `pytest tests/ -q`
 passes — pytest 9.2.0, all unittest.TestCase so either runner works)
 
