@@ -1,7 +1,7 @@
 """New Session rows say which unix account the sitting would run as.
 
 Every feature test pins a per-harness resolution: the cats give `walled` its
-own `unix_user`, so swapping `_resolved_wall(cat, h, place)[0]` back for the
+own `unix_user`, so swapping `confine_target(cat, root, h)` back for the
 old folder-wide value (the place's, else [defaults]') fails them. The
 byte-identical test is the opposite guard: with no account anywhere, a start
 row must read exactly as it did before.
@@ -64,12 +64,17 @@ def drawn(reg, hid, width, **kw):
 GUEST = {"cwd": ROOT, "unix_user": "guest"}
 
 
+def at(cat, place=GUEST):
+    """picker_choices kwargs for this catalog with `place` as its one place, opened from ROOT."""
+    return {"cat": {**cat, "places": {"here": place}}, "root": ROOT}
+
+
 class StartRowAccount(unittest.TestCase):
     def test_no_account_is_byte_identical(self):
         reg = _reg(_startable("pi"))
         base = [c["line"] for c in hm.picker_choices(reg, [])]
         cat = _cat([_h("pi")])
-        for kw in ({"cat": cat}, {"cat": cat, "place": {"cwd": ROOT}}):
+        for kw in ({"cat": cat}, at(cat, {"cwd": ROOT})):
             self.assertEqual([c["line"] for c in hm.picker_choices(reg, [], **kw)], base)
         self.assertNotIn("runs as", line(reg, "pi", cat=cat))
         # the status listing's ABSENT legend is untouched too
@@ -86,9 +91,9 @@ class StartRowAccount(unittest.TestCase):
 
     def test_place_account(self):
         cat = _cat([_h("walled", unix_user="h-user"), _h("plain")], places={"lab": GUEST})
-        walled = line(_reg(_startable("walled"), _startable("plain")), "walled", cat=cat, place=GUEST)
+        walled = line(_reg(_startable("walled"), _startable("plain")), "walled", **at(cat))
         self.assertIn("runs as h-user", walled)  # not the folder's account
-        plain = line(_reg(_startable("walled"), _startable("plain")), "plain", cat=cat, place=GUEST)
+        plain = line(_reg(_startable("walled"), _startable("plain")), "plain", **at(cat))
         self.assertIn("runs as guest", plain)
         self.assertIn("account set by this place", plain)
 
@@ -99,23 +104,35 @@ class StartRowAccount(unittest.TestCase):
 
     def test_harness_account_beats_place(self):
         cat = _cat([_h("walled", unix_user="h-user")], places={"lab": GUEST})
-        text = line(_reg(_startable("walled")), "walled", cat=cat, place=GUEST)
+        text = line(_reg(_startable("walled")), "walled", **at(cat))
         self.assertIn("runs as h-user", text)
         self.assertNotIn("guest", text)
         self.assertNotIn("account set by this place", text)
 
+    def test_a_row_with_its_own_cwd_outside_the_place_is_not_given_the_place_account(self):
+        # the launch moves to the row's own cwd before the place is looked up
+        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~")) as own:
+            cat = _cat([_h("pi", cwd=os.path.realpath(own))])
+            self.assertNotIn("runs as", line(_reg(_startable("pi")), "pi", **at(cat)))
+
+    def test_a_catalog_refusal_is_said_on_the_row(self):
+        cat = _cat([_h("pi", nono_profile="/p.json")])  # a wall with no account of its own
+        with self.assertRaises(SystemExit):
+            hm.confine_target(at(cat)["cat"], ROOT, cat["harness"][0])
+        self.assertIn("launch refused by the catalog", line(_reg(_startable("pi")), "pi", **at(cat)))
+
     def test_the_mark_needs_a_difference(self):
         cat = _cat([_h("pi")])
-        self.assertIn("account set by this place", line(_reg(_startable("pi")), "pi", cat=cat, place=GUEST))
+        self.assertIn("account set by this place", line(_reg(_startable("pi")), "pi", **at(cat)))
         # the place repeats what [defaults] already says: no difference, no mark
         same = _cat([_h("pi")], defaults={"unix_user": "guest"})
-        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", cat=same, place=GUEST))
+        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", **at(same)))
         # the harness names its own account, here or anywhere: the place set nothing
         own = _cat([_h("pi", unix_user="h-user")])
-        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", cat=own, place=GUEST))
+        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", **at(own)))
         # the harness happens to name the same account the place does
         alibi = _cat([_h("pi", unix_user="guest")])
-        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", cat=alibi, place=GUEST))
+        self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", **at(alibi)))
         # and without a place there is nothing to differ from
         self.assertNotIn("account set by this place", line(_reg(_startable("pi")), "pi", cat=cat))
 
@@ -200,8 +217,6 @@ class JsonRunsAs(unittest.TestCase):
                "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
         reg, new = self._payload(cat)
         self.assertEqual(reg["resolved_uid"], "guest")  # folder-level, as before
-        self.assertEqual(new["walled"]["runs_as"], "h-user")
-        self.assertEqual(new["plain"]["runs_as"], "guest")
         self.assertEqual(new["walled"]["uid"], "h-user")
         self.assertEqual(new["plain"]["uid"], "guest")
 

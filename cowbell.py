@@ -2158,7 +2158,6 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
             "installed": bool(a.get("installed")),
             "trust": (a.get("trust") or {}).get("verdict") or "unknown",
             "uid": acct,
-            "runs_as": acct,
         }
 
     return {
@@ -2210,7 +2209,7 @@ def render_registry(reg: dict, git_top: str | None = None, wider: int | None = N
         for a in reg["absent"]:
             mark = verdict_mark(a["trust"])
             miss = "" if a["installed"] else " (not installed)"
-            cell = _runs_as_text(a.get("uid") or "", bool(a.get("uid_from_place")))
+            cell = _runs_as_text(a.get("uid", ""), bool(a.get("uid_from_place")))
             who = f" {cell}" if cell else ""
             glyph = GLYPH.get(a["egress"], "?")
             plain = f"{a['harness']} {glyph}{mark}{miss}{who}"
@@ -2368,19 +2367,31 @@ def _paint_reach(plain: str) -> str:
 PLACE_ACCOUNT_NOTE = "account set by this place"
 
 
-def _runs_as(cat: dict, h: dict | None, pl: dict | None) -> tuple[str, bool]:
-    """(account, place_set) this harness would start under: the level that names
-    the account, resolved the way the launch resolves it, and whether the place
-    is the level that named it — the same harness outside any place would get a
-    different account (its own, else [defaults])."""
-    uid = _resolved_wall(cat, h, pl)[0]
-    return uid, bool(uid and pl is not None and _resolved_wall(cat, h, None)[0] != uid)
+WOULD_REFUSE = None  # the account cell's value when the catalog itself refuses the launch
 
 
-def _runs_as_text(uid: str, place_set: bool) -> str:
-    """'runs as <account>' for a start row, plus the place note when the place
-    named it. "" when the sitting runs as the caller's account."""
-    uid = CONTROL_WIDE.sub("", uid or "")
+def _runs_as(cat: dict, h: dict | None, root: str) -> tuple[str | None, bool]:
+    """(account, place_set) a start of this harness from `root` runs under, resolved by
+    confine_target as the launch resolves it. "" is the caller's own account; WOULD_REFUSE
+    when that resolution refuses. place_set: with no places the account would differ."""
+    try:
+        uid = confine_target(cat, root, h)["uid"]
+    except SystemExit:
+        return WOULD_REFUSE, False
+    if not uid:
+        return "", False
+    try:
+        return uid, confine_target({**cat, "places": {}}, root, h)["uid"] != uid
+    except SystemExit:
+        return uid, True
+
+
+def _runs_as_text(uid: str | None, place_set: bool) -> str:
+    """'runs as <account>' for a start row, plus the place note when the place named it.
+    "" when the sitting runs as the caller's account."""
+    if uid is WOULD_REFUSE:
+        return "launch refused by the catalog"
+    uid = CONTROL_WIDE.sub("", uid)
     if not uid:
         return ""
     return f"runs as {uid}" + (f" · {PLACE_ACCOUNT_NOTE}" if place_set else "")
@@ -2433,13 +2444,13 @@ def _fit_unproven_row(title: str, pad_to: int, warn: str, mark: str, prefix: int
 def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | None = None,
                    ws_labels: dict[str, str] | None = None, expanded: set[str] | None = None,
                    lines: int | None = None, width: int | None = None,
-                   cat: dict | None = None, place: dict | None = None) -> list[dict]:
+                   cat: dict | None = None, root: str = "") -> list[dict]:
     """Popup rows: active census, resume, start new. Only Resume and New Session are a menu.
 
     `width` is the picker width. None does not shorten. A New Session row whose
     `unproven` would fall past that width loses its account cell first, then the
     title (then the trust warn). Width under 43 is left as drawn. `cat` and
-    `place` resolve the account each New Session row would run as.
+    `root` resolve the account each New Session row would run as.
     """
     expanded = expanded or set()
     ws_labels = ws_labels or {}
@@ -2481,7 +2492,7 @@ def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | N
         id_cell = f"{hid:<22}"
         who = ""
         if cat is not None:
-            cell = _runs_as_text(*_runs_as(cat, harness_by_id(cat, hid), place))
+            cell = _runs_as_text(*_runs_as(cat, harness_by_id(cat, hid), root))
             who = f"  {cell}" if cell else ""
         title, warn_plain, who = _fit_unproven_row(
             a.get("title") or "", title_w if over else 0, warn_plain, mark_plain,
@@ -4142,8 +4153,8 @@ def cmd_registry(ctx: Ctx, cat: dict, root: str | None = None, as_json: bool = F
                          tab_label=tab_labels(ctx.live.snapshot()), history=launch_history(cat, root))
     reg["resolved_uid"] = uid  # the folder-level uid: what a `new` row without its own account launches as ("" = no drop)
     for a in reg.get("startable") or []:
-        acct, place_set = _runs_as(cat, harness_by_id(cat, a["harness"]), place)
-        a["uid"] = CONTROL_WIDE.sub("", acct)
+        acct, place_set = _runs_as(cat, harness_by_id(cat, a["harness"]), root)
+        a["uid"] = acct if acct is WOULD_REFUSE else CONTROL_WIDE.sub("", acct)
         a["uid_from_place"] = place_set
     if place:
         reg["place_note"] = place["name"] + (" · from ~" if remapped and root == place["cwd"] else "")
@@ -6884,7 +6895,6 @@ def edit_sitting(ctx: Ctx, cat: dict, hid: str, root: str) -> bool:
 def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
     """New with options: pick an agent, then its launch sheet, then optional save-as."""
     hs = [h for h in cat.get("harness", []) if h.get("id")]  # a row with no id is named by catalog --check, never launchable
-    place = place_for(cat, root)
     with ThreadPoolExecutor(max_workers=8) as pool:
         verdicts = dict(zip([h["id"] for h in hs], pool.map(lambda h: trust_match(h["trust_tool"], root), hs)))
     note = {"blocked": paint("  ⊘ blocked here", RED), "overprivilege": paint("  ! more reach than needed", FAINT)}
@@ -6892,7 +6902,7 @@ def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
     for h in hs:
         ok = installed(h)
         hid, desc = f"{h['id']:<22}", h.get("title", "") if ok else "not installed"
-        cell = _runs_as_text(*_runs_as(cat, h, place))
+        cell = _runs_as_text(*_runs_as(cat, h, root))
         rows.append(f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
                     f"{note.get(verdicts[h['id']]['verdict'], '')}"
                     f"{paint('  ' + cell, FAINT) if cell else ''}")
@@ -7108,7 +7118,7 @@ def picker(ctx: Ctx, cat: dict) -> int:
             term = shutil.get_terminal_size((84, 24))
             width = min(term.columns, 100)
             choices = picker_choices(reg, rows, ctx.workspace_id, ws_labels, expanded,
-                                     lines=term.lines, width=width, cat=cat, place=place)
+                                     lines=term.lines, width=width, cat=cat, root=root)
             text = render_picker(reg, choices, top, wider, width=width)
             can_widen = bool(top and wider is not None and wider > len(reg["live"]))
             if tui:
