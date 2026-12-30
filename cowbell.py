@@ -1446,7 +1446,7 @@ def file_pending(row: dict, sid: str, pane_id: str, kind: str) -> None:
     pending = row.pop("pending_boundary", None)
     if (sid and isinstance(pending, dict) and not (row.get("session_id") or "")
             and str(row.get("pane_id") or "") == str(pane_id or "")
-            and (not kind or kind == (row.get("kind") or ""))):
+            and (not kind or kind == (pending.get("kind") or row.get("kind") or ""))):
         record_boundary(sid, pending)
 
 
@@ -3768,7 +3768,7 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     if bound and not session:
         # a pane-run launch learns the session id only when herdr detects the agent:
         # the boundary waits on the row until bind_sitting files it under that id
-        row["pending_boundary"] = {"harness": h["id"], **bound}
+        row["pending_boundary"] = {"harness": h["id"], "kind": h["kind"], **bound}
     if effort:
         row["effort"] = effort
     if dirs:
@@ -4527,9 +4527,13 @@ def cmd_adopt(ctx: Ctx, cat: dict, name: str | None = None, pane_id: str | None 
     sid = (a.get("agent_session") or {}).get("value") or ""
     # Adopting computes no boundary. A row cowbell launched in this pane may still hold the
     # one it was waiting to file; the ledger is keyed by session id, so a record still applies.
+    waiting = None
     for r in rows:
-        if sid and r.get("pane_id") == a.get("pane_id"):
-            file_pending(r, str(sid), a.get("pane_id") or "", kind)
+        if r.get("pane_id") == a.get("pane_id") and isinstance(r.get("pending_boundary"), dict):
+            if sid:
+                file_pending(r, str(sid), a.get("pane_id") or "", kind)
+            elif (r["pending_boundary"].get("kind") or r.get("kind")) == kind:
+                waiting = r["pending_boundary"]  # no id yet: the adopted row waits in its place
     rows = [r for r in rows if r.get("pane_id") != a.get("pane_id")]
     h = harness_by_id(cat, kind)
     cwd = a.get("cwd") or ctx.cwd
@@ -4541,6 +4545,8 @@ def cmd_adopt(ctx: Ctx, cat: dict, name: str | None = None, pane_id: str | None 
         "label": title or nm, "created": now(), "source": "adopt",
         "place": (place or {}).get("name") or "",
     }
+    if waiting:
+        row["harness"], row["pending_boundary"] = waiting.get("harness") or row["harness"], waiting
     if roster_as:
         row["name_source"] = "pinned"  # an explicit name; a guessed one stays replaceable
     rows.append(row)
@@ -5933,6 +5939,7 @@ def _rename_harness(old: str) -> str | None:
     new = slug(raw)
     if new == old:
         return None
+    check_boundaries()  # before the catalog changes: a ledger that cannot follow stops the rename
     harness_set_field(old, "id", new)
     rename_harness_refs(old, new)
     _rename_place_ids(old, new)

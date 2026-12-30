@@ -395,13 +395,13 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   `record_boundary()`, `_recorded_boundary()`, `_record_here()`,
   `raise_harness()`).
 - A herdr launch can run before the session id exists: the row then carries
-  `pending_boundary` (`{"harness", "uid", "wall"}`) until `bind_sitting`
+  `pending_boundary` (`{"harness", "kind", "uid", "wall"}`) until `bind_sitting`
   gives that row its first session id, in the same pane and of the launched
   kind, and files it in the ledger; `unbind_sitting` and any other bind drop
   it unrecorded.
   Writers for sittings cowbell did not start (`cmd_adopt`, `pin_session_name`,
   `remember_live`) compute no boundary; `cmd_adopt` files the one a launch
-  left waiting in that pane. Renaming a harness renames it in the ledger
+  left waiting in that pane, or keeps it waiting when the id is still unknown. Renaming a harness renames it in the ledger
   (verified: `cowbell.py` `bind_sitting()`, `file_pending()`,
   `unbind_sitting()`, `cmd_adopt()`, `pin_session_name()`, `remember_live()`,
   `rename_harness_refs()`).

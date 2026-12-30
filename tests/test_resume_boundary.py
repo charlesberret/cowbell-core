@@ -206,6 +206,32 @@ class LedgerKeeping(unittest.TestCase):
         hm.bind_sitting(row, {"pane_id": "w:1", "session_id": "c1", "kind": "claude"})
         self.assertIsNone(hm.boundary_record("c1"))
 
+    def test_a_kind_seen_before_its_id_does_not_take_the_record(self):
+        row = {"pane_id": "w:1", "session_id": "", "kind": "codex",
+               "pending_boundary": {**self.REC, "kind": "codex"}}
+        hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude"})
+        hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude", "session_id": "c1"})
+        self.assertIsNone(hm.boundary_record("c1"))
+
+    def test_adopting_before_the_id_is_known_keeps_the_record_waiting(self):
+        hm.save_roster([{"name": "audit", "cwd": str(self.state), "kind": "claude", "harness": "walled",
+                         "pane_id": "w:1", "session_id": "",
+                         "pending_boundary": {**self.REC, "kind": "claude"}}])
+        live = {"pane_id": "w:1", "agent": "claude", "cwd": str(self.state)}
+        with mock.patch.object(hm, "live_agent_to_adopt", return_value=live), \
+                mock.patch.object(hm, "report_identity"), contextlib.redirect_stdout(io.StringIO()):
+            row = hm.cmd_adopt(hm.Ctx(cwd=str(self.state), live=hm.LiveSource()), {"harness": []})
+        self.assertEqual(row["harness"], "walled")
+        hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude", "session_id": "s1"})
+        self.assertEqual(hm.boundary_record("s1"), self.REC)
+
+    def test_a_bad_ledger_stops_a_harness_rename_before_the_catalog_changes(self):
+        hm.boundaries_path().write_text("[]")
+        with mock.patch.object(hm, "ask", return_value="lab"), \
+                mock.patch.object(hm, "harness_set_field") as wrote, self.assertRaises(SystemExit):
+            hm._rename_harness("walled")
+        wrote.assert_not_called()
+
     def test_another_session_does_not_reclaim_a_row_still_waiting_for_its_id(self):
         row = {"name": "audit", "cwd": "/w", "kind": "claude", "harness": "walled", "pane_id": "w:1",
                "session_id": "", "pending_boundary": dict(self.REC)}
@@ -346,7 +372,7 @@ class BoundaryRecord(_Base):
         self._raise_pending()
         row = hm.load_roster()[-1]
         self.assertEqual(row["pending_boundary"],
-                         {"harness": "walled", "uid": "lab", "wall": "/etc/walls/lab.json"})
+                         {"harness": "walled", "kind": "claude", "uid": "lab", "wall": "/etc/walls/lab.json"})
         self.assertEqual(hm.load_boundaries()["sessions"], {})
 
     def test_the_first_session_id_in_the_same_pane_files_the_record(self):
