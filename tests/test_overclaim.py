@@ -527,6 +527,7 @@ class GrilledRows(unittest.TestCase):
         for hid, label in (("claude", "pre-approved:"), ("grok", "pre-approved:"), ("omp", "tools allow:")):
             out = io.StringIO()
             with mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd), \
+                    mock.patch.object(hm, "ask", return_value=""), \
                     contextlib.redirect_stdout(out):
                 hm.preview_harness_launch(self.cat, {**hm.harness_by_id(self.cat, hid), "tools_allow": "Read"}, self.root)
             text = hm.ANSI_RE.sub("", out.getvalue())
