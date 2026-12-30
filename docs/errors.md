@@ -877,6 +877,42 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
 | Source | `cowbell.py` |
 
+### harness {}: enforce must be a table of row names to classes
+
+| | |
+|--|--|
+| Message | `harness {}: enforce must be a table of row names to classes` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} is not a limit row
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} is not a limit row` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} {!r} is not a class (os, agent or requested)
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} {!r} is not a class (os, agent or requested)` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} {!r} raises {} — overrides may only lower
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} {!r} raises {} — overrides may only lower` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
 ### harness {}: effort {!r} set but no effort_flag
 
 | | |
