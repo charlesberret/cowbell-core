@@ -445,6 +445,44 @@ class DryRunContract(unittest.TestCase):
         self.assertIn(f"     runs as        {EXISTING_OTHER} · os", body)
 
 
+class JoinedReview(unittest.TestCase):
+    """Over-claims the review of the joined branch found."""
+
+    def setUp(self):
+        self.cat = load_seed()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, self.root)
+
+    def test_a_plain_word_can_widen_a_list_flag(self):
+        h = hm.harness_by_id(self.cat, "claude")
+        sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"], extra=["/"])
+        got = {k: hm.limit_enforcement(self.cat, h, k, sp, self.root) for k in ("lane", "allow", "deny", "dirs")}
+        self.assertEqual(got, {"lane": "agent", "allow": "requested", "deny": "requested", "dirs": "requested"})
+
+    def test_dirs_claim_nothing_on_a_codex_lane_with_no_sandbox(self):
+        for words in (["-sdanger-full-access"], ["-c", 'sandbox_mode="danger-full-access"'],
+                      ["-c", "default_permissions=:danger-full-access"]):
+            cat = {**self.cat, "lanes": {**self.cat["lanes"],
+                                         "codex": {**self.cat["lanes"]["codex"], "yellow": words}}}
+            with self.subTest(words=words):
+                sp = spec("codex", lane="yellow", dirs=["/tmp"])
+                self.assertEqual(hm.limit_enforcement(cat, hm.harness_by_id(cat, "codex"), "dirs", sp, self.root), "")
+
+    def test_an_account_drop_with_no_wall_is_not_os(self):
+        h = {**hm.harness_by_id(self.cat, "claude"), "unix_user": "nobody"}
+        sp = spec("claude")
+        self.assertEqual(hm.limit_enforcement(self.cat, h, "runs_as", sp, self.root), "requested")
+        h["nono_profile"] = "/p.json"
+        self.assertEqual(hm.limit_enforcement(self.cat, h, "runs_as", sp, self.root), "os")
+
+    def test_a_dry_run_refuses_a_bad_boundary_file_like_the_launch(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"COWBELL_STATE_DIR": d}):
+            hm.boundaries_path().write_text("[]")
+            with self.assertRaisesRegex(SystemExit, "not a session boundary file"):
+                hm.cmd_new(hm.Ctx(cwd=self.root, live=hm.LiveSource()), self.cat, "claude",
+                           root=self.root, dry_run=True)
+
+
 class UnknownBypassFlag(unittest.TestCase):
     def test_a_flag_that_spells_bypass_is_one_even_when_unlisted(self):
         self.assertTrue(hm._argv_is_bypass(["--bypass-everything"]))

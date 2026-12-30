@@ -710,12 +710,9 @@ class Paths(unittest.TestCase):
         for k in ("COWBELL_CONFIG_DIR", "COWBELL_STATE_DIR"):
             os.environ.pop(k)
         base = Path(self.tmp.name)
-        os.environ["XDG_CONFIG_HOME"], os.environ["XDG_STATE_HOME"] = str(base / "xc"), str(base / "xs")
-        try:
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "xc"), "XDG_STATE_HOME": str(base / "xs")}):
             self.assertEqual(hm.config_dir(), base / "xc" / "cowbell")
             self.assertEqual(hm.state_dir(), base / "xs" / "cowbell")
-        finally:
-            os.environ.pop("XDG_CONFIG_HOME"); os.environ.pop("XDG_STATE_HOME")
 
     def test_env_dir_the_user_cannot_chmod_warns_instead_of_dying(self):
         # COWBELL_STATE_DIR naming a dir the user cannot chmod must warn, not traceback.

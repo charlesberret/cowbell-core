@@ -1132,8 +1132,7 @@ def harness_by_id(cat: dict, hid: str) -> dict | None:
 
 def _resume_harness(cat: dict, r: dict) -> dict | None:
     """The harness a resume of this roster row would run: its id, else the first harness of
-    its kind. Writers record the boundary this resolves to, so a later resume compares like
-    with like."""
+    its kind. Only for a session with no boundary record; a record names its harness."""
     hid = r.get("harness") or r.get("kind") or ""
     return harness_by_id(cat, hid) or next((x for x in cat.get("harness", []) if x.get("kind") == r.get("kind")),
                                            None)
@@ -2282,7 +2281,7 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
         }
 
     def new_row(a: dict) -> dict:
-        acct = a["uid"] if "uid" in a else (reg.get("resolved_uid") or "")
+        acct = a.get("uid", reg.get("resolved_uid") or "")
         return {
             "name": "",
             "harness": a.get("harness") or "",
@@ -2293,6 +2292,7 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
             "installed": bool(a.get("installed")),
             "trust": (a.get("trust") or {}).get("verdict") or "unknown",
             "uid": acct,
+            "would_refuse": bool(a.get("uid_refused")),
         }
 
     return {
@@ -2344,7 +2344,8 @@ def render_registry(reg: dict, git_top: str | None = None, wider: int | None = N
         for a in reg["absent"]:
             mark = verdict_mark(a["trust"])
             miss = "" if a["installed"] else " (not installed)"
-            cell = _runs_as_text(a.get("uid", ""), bool(a.get("uid_from_place")))
+            cell = _runs_as_text(WOULD_REFUSE if a.get("uid_refused") else a.get("uid", ""),
+                                 bool(a.get("uid_from_place")))
             who = f" {cell}" if cell else ""
             glyph = GLYPH.get(a["egress"], "?")
             plain = f"{a['harness']} {glyph}{mark}{miss}{who}"
@@ -2502,30 +2503,36 @@ def _paint_reach(plain: str) -> str:
 PLACE_ACCOUNT_NOTE = "account set by this place"
 
 
-WOULD_REFUSE = None  # the account cell's value when the catalog itself refuses the launch
+WOULD_REFUSE = None  # the account cell's value when the launch would refuse the account
+
+
+def _account_refused(uid: str, prof: str, door: bool) -> bool:
+    """unix_confine would refuse this account here: the host does not know it, or it is
+    another user's with no wall named beside it."""
+    import pwd
+    try:
+        drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
+    except KeyError:
+        return True
+    return drop and not prof and not door
 
 
 def _runs_as(cat: dict, h: dict | None, root: str) -> tuple[str | None, bool]:
-    """(account, place_set) a start of this harness from `root` runs under, resolved by
-    confine_target as the launch resolves it. "" is the caller's own account; WOULD_REFUSE
-    when that resolution refuses. place_set: with no places the account would differ."""
-    try:
-        uid = confine_target(cat, root, h)["uid"]
-    except SystemExit:
+    """(account, place_set) for a start row, off the same resolution as the sheet's `runs as`.
+    "" is the caller's own account; WOULD_REFUSE when the launch would refuse that account.
+    place_set: with no places the account would differ."""
+    t = _runs_as_target(cat, h, root)
+    uid = t["uid"]
+    if not t["ok"] or (uid and _account_refused(uid, t["prof"], t["door"])):
         return WOULD_REFUSE, False
-    if not uid:
-        return "", False
-    try:
-        return uid, confine_target({**cat, "places": {}}, root, h)["uid"] != uid
-    except SystemExit:
-        return uid, True
+    return uid, bool(uid) and _runs_as_target({**cat, "places": {}}, h, root)["uid"] != uid
 
 
 def _runs_as_text(uid: str | None, place_set: bool) -> str:
     """'runs as <account>' for a start row, plus the place note when the place named it.
     "" when the sitting runs as the caller's account."""
     if uid is WOULD_REFUSE:
-        return "launch refused by the catalog"
+        return "launch would be refused"
     uid = CONTROL_WIDE.sub("", uid)
     if not uid:
         return ""
@@ -3173,12 +3180,12 @@ def _recorded_boundary(cat: dict | None, root: str, h: dict | None) -> dict:
 def _boundary_phrase(uid: str, wall: str) -> str:
     """uid/wall (recorded or freshly resolved) as refusal text: 'lab' behind '/p.json', 'lab'
     behind the door '/door', 'lab' with no wall, the invoking account with no wall. A value out
-    of the roster file is untrusted text — it is compared and, through the control-character
+    of the ledger is untrusted text — it is compared and, through the control-character
     cleaning here, printed; it is never used to pick an account or to build a command."""
     who = f"{CONTROL_WIDE.sub('', uid)!r}" if uid else "the invoking account"
     if wall.startswith("door:"):
         return f"{who} behind the door {CONTROL_WIDE.sub('', wall[5:])!r}"
-    if wall == "door":  # a row recorded before the door path was part of the record
+    if wall == "door":  # a door on a harness that names no command
         return f"{who} behind a door"
     if wall:
         return f"{who} behind {CONTROL_WIDE.sub('', wall)!r}"
@@ -3284,6 +3291,7 @@ def _record_here(h: dict, name: str, root: str, model: str, lane: str, allow: st
     rows.append(row)
     bound = _recorded_boundary(cat, root, h)
     if bound:  # before the roster and before exec: a ledger that cannot be written stops the launch
+        check_boundaries()
         record_boundary(session, {"harness": h["id"], **bound})
     save_roster(rows)
 
@@ -4336,7 +4344,10 @@ def cmd_registry(ctx: Ctx, cat: dict, root: str | None = None, as_json: bool = F
     reg["resolved_uid"] = uid  # the folder-level uid: what a `new` row without its own account launches as ("" = no drop)
     for a in reg.get("startable") or []:
         acct, place_set = _runs_as(cat, harness_by_id(cat, a["harness"]), root)
-        a["uid"] = acct if acct is WOULD_REFUSE else CONTROL_WIDE.sub("", acct)
+        a["uid_refused"] = acct is WOULD_REFUSE
+        # the configured account stays named: scripts read `uid` as text
+        named = _runs_as_target(cat, harness_by_id(cat, a["harness"]), root)["uid"] if acct is WOULD_REFUSE else acct
+        a["uid"] = CONTROL_WIDE.sub("", named)
         a["uid_from_place"] = place_set
     if place:
         reg["place_note"] = place["name"] + (" · from ~" if remapped and root == place["cwd"] else "")
@@ -4763,6 +4774,7 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
         # prints, with the reason on the way out.
         nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
         check_writable(roster_schema(), str(roster_path()))
+        check_boundaries()
         if not os.path.isdir(root):
             raise SystemExit(f"cowbell: {tilde(root)} is not a directory")
         spec = LaunchSpec(harness=h["id"], name=nm, model=model, effort=effort, lane=lane,
@@ -6684,9 +6696,10 @@ def _codex_lane_class(argv: list) -> str:
 
 
 def _spec_is_bypass(cat: dict, h: dict, spec: LaunchSpec) -> bool:
-    """The argv this spec builds carries a known bypass word."""
+    """The argv this spec builds carries a known bypass word, or leaves codex with no sandbox."""
     try:
-        return _argv_is_bypass(spec_argv(cat, h, spec))
+        argv = spec_argv(cat, h, spec)
+        return _argv_is_bypass(argv) or (h.get("kind") == "codex" and _codex_sandbox_state(argv) == "none")
     except SystemExit:
         return False  # extra dirs the agent cannot see
 
@@ -6750,8 +6763,8 @@ def _runs_as_target(cat: dict, h: dict, root: str) -> dict:
 
 def _account_level_class(uid: str, prof: str, door: bool) -> str:
     """The runs_as class one resolved (account, wall, door) earns: os for a
-    real drop or a nono wall, requested for a door or an account this host
-    cannot name, "" when no account is configured."""
+    nono wall, requested for a door, an account this host cannot name, or a drop
+    with no wall (the launch refuses it), "" when no account is configured."""
     if not uid:
         return ""
     if door:
@@ -6761,12 +6774,14 @@ def _account_level_class(uid: str, prof: str, door: bool) -> str:
         drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
     except (ImportError, KeyError):
         return "requested"
-    return "os" if (drop or prof) else ""
+    if prof:
+        return "os"
+    return "requested" if drop else ""
 
 
 def _runs_as_class(cat: dict, h: dict, root: str) -> str:
-    """os when the account boundary is kernel-held — a real drop to another uid,
-    or a nono wall. A door, a resolution the launch refuses, and an account this
+    """os when the account boundary is kernel-held — a nono wall, with or without a
+    drop to another uid. A door, a resolution the launch refuses, and an account this
     host cannot name are only requested: cowbell cannot verify any of them, so
     it claims less (the launch still refuses; the sheet labels a door, not
     plain os)."""
@@ -6832,9 +6847,12 @@ def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str)
         want = ov.get(key)
         if isinstance(want, str) and want in ENFORCE_CLASSES and _CLASS_RANK[want] < _CLASS_RANK[cls]:
             cls = want
+    # A word after `--` that reads as a flag could re-set any of these rows; a plain word can
+    # still join a list flag just before it (claude --add-dir /a /b, --allowedTools Read Bash).
+    extra = [str(w) for w in spec.extra or []]
     if key in _FLAG_ROWS and _CLASS_RANK[cls] > _CLASS_RANK["requested"] and \
-            any(str(w).startswith("-") for w in spec.extra or []):
-        cls = "requested"  # a word after `--` that reads as a flag could re-set this row
+            (any(w.startswith("-") for w in extra) or (extra and key != "lane")):
+        cls = "requested"
     return cls
 
 
@@ -7213,13 +7231,16 @@ def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
         verdicts = dict(zip([h["id"] for h in hs], pool.map(lambda h: trust_match(h["trust_tool"], root), hs)))
     note = {"blocked": paint("  ⊘ blocked here", RED), "overprivilege": paint("  ! more reach than needed", FAINT)}
     rows = []
-    for h in hs:
+    for i, h in enumerate(hs):
         ok = installed(h)
         hid, desc = f"{h['id']:<22}", h.get("title", "") if ok else "not installed"
+        line = (f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
+                f"{note.get(verdicts[h['id']]['verdict'], '')}")
         cell = _runs_as_text(*_runs_as(cat, h, root))
-        rows.append(f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
-                    f"{note.get(verdicts[h['id']]['verdict'], '')}"
-                    f"{paint('  ' + cell, FAINT) if cell else ''}")
+        # choose() draws "  <key>  " before the row and marks the first one; it does not wrap
+        around = 4 + len(ANSI_RE.sub("", key(i + 1))) + (len("   default") if i == 0 else 0)
+        room = shutil.get_terminal_size((84, 24)).columns - around - len(ANSI_RE.sub("", line))
+        rows.append(line + (paint(_cut_who("  " + cell, room), FAINT) if cell else ""))
     intro = f"{paint('new tab in' if ctx.mode != 'here' else 'in this terminal ·', FAINT)} {paint(tilde(root), TEAL)}"
     if not tui_ok():
         print(f"\n  {intro}")
@@ -7370,11 +7391,10 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
             reclaimed += 1
             continue
         name = unique_name(slug(r["name"]) or slug(r.get("kind") or "agent"), taken)
-        row = {"name": name, "cwd": r["cwd"], "harness": r["harness"], "kind": r["kind"], "model": "",
-               "lane": "", "session_id": r["session_id"], "pane_id": r["pane_id"],
-               "workspace_id": r.get("workspace_id"), "label": r["name"], "created": now(),
-               "last_seen": now()[:10], "place": r.get("place", ""), "source": "seen"}
-        rows.append(row)
+        rows.append({"name": name, "cwd": r["cwd"], "harness": r["harness"], "kind": r["kind"], "model": "",
+                     "lane": "", "session_id": r["session_id"], "pane_id": r["pane_id"],
+                     "workspace_id": r.get("workspace_id"), "label": r["name"], "created": now(),
+                     "last_seen": now()[:10], "place": r.get("place", ""), "source": "seen"})
         r["on_roster"] = True
         taken.add(name)
         added += 1

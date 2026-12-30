@@ -69,6 +69,44 @@ def at(cat, place=GUEST):
     return {"cat": {**cat, "places": {"here": place}}, "root": ROOT}
 
 
+_REFUSED = hm._account_refused
+
+
+def setUpModule():
+    """The layout tests name accounts no host has: answer the account check for them.
+    RefusedAccount asks the real one."""
+    global _ACCOUNTS, _STATE, _ENV
+    _ACCOUNTS = mock.patch.object(hm, "_account_refused", return_value=False)
+    _ACCOUNTS.start()
+    _STATE = tempfile.TemporaryDirectory()
+    _ENV = mock.patch.dict(os.environ, {"XDG_STATE_HOME": _STATE.name, "XDG_CONFIG_HOME": _STATE.name})
+    _ENV.start()
+
+
+def tearDownModule():
+    _ENV.stop()
+    _STATE.cleanup()
+    _ACCOUNTS.stop()
+
+
+class RefusedAccount(unittest.TestCase):
+    """A row never names an account the launch would refuse."""
+
+    def row(self, **kw):
+        cat = _cat([_h("pi", **kw)])
+        with mock.patch.object(hm, "_account_refused", _REFUSED):
+            return line(_reg(_startable("pi")), "pi", cat=cat, root=ROOT)
+
+    def test_another_account_with_no_wall(self):
+        self.assertIn("launch would be refused", self.row(unix_user="nobody"))
+
+    def test_an_account_this_host_does_not_have(self):
+        self.assertIn("launch would be refused", self.row(unix_user="no-such-account", nono_profile="/p.json"))
+
+    def test_another_account_with_a_wall_is_named(self):
+        self.assertIn("runs as nobody", self.row(unix_user="nobody", nono_profile="/p.json"))
+
+
 class StartRowAccount(unittest.TestCase):
     def test_no_account_is_byte_identical(self):
         reg = _reg(_startable("pi"))
@@ -123,7 +161,7 @@ class StartRowAccount(unittest.TestCase):
         cat = _cat([_h("pi", nono_profile="/p.json")])  # a wall with no account of its own
         with self.assertRaises(SystemExit):
             hm.confine_target(at(cat)["cat"], ROOT, cat["harness"][0])
-        self.assertIn("launch refused by the catalog", line(_reg(_startable("pi")), "pi", **at(cat)))
+        self.assertIn("launch would be refused", line(_reg(_startable("pi")), "pi", **at(cat)))
 
     def test_the_mark_needs_a_difference(self):
         cat = _cat([_h("pi")])
@@ -178,6 +216,21 @@ class NewOptionsAccount(unittest.TestCase):
     def setUp(self):
         self.inner = os.path.realpath(tempfile.mkdtemp())
 
+    def test_rows_fit_the_terminal(self):
+        cat = {"harness": [_h("first", title="t" * 24), _h("second", title="t" * 24)],
+               "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
+        for cols in (70, 84, 100):
+            with mock.patch.object(hm, "installed", return_value=True), \
+                 mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}), \
+                 mock.patch.object(hm, "tui_ok", return_value=True), \
+                 mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((cols, 24))), \
+                 mock.patch.object(hm, "menu", return_value=("cancel", 0)) as menu:
+                hm.wizard(mock.Mock(mode="here"), cat, self.inner)
+            drawn_rows = [hm.ANSI_RE.sub("", x) for x in menu.call_args[0][0] if "ttt" in x]
+            self.assertEqual(len(drawn_rows), 2)
+            for x in drawn_rows:
+                self.assertLessEqual(len(x), cols, x)
+
     def test_wizard_rows(self):
         cat = {"harness": [_h("walled", unix_user="h-user"), _h("plain")],
                "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
@@ -187,7 +240,8 @@ class NewOptionsAccount(unittest.TestCase):
             seen["rows"] = a[1]
             return None
 
-        with mock.patch.object(hm, "installed", return_value=True), \
+        with mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((120, 24))), \
+             mock.patch.object(hm, "installed", return_value=True), \
              mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}), \
              mock.patch.object(hm, "choose", side_effect=fake_choose):
             self.assertFalse(hm.wizard(mock.Mock(mode="here"), cat, self.inner))
@@ -223,6 +277,10 @@ class JsonRunsAs(unittest.TestCase):
         self.assertEqual(reg["resolved_uid"], "guest")  # folder-level, as before
         self.assertEqual(new["walled"]["uid"], "h-user")
         self.assertEqual(new["plain"]["uid"], "guest")
+        self.assertFalse(new["walled"]["would_refuse"])
+        with mock.patch.object(hm, "_account_refused", _REFUSED):
+            _reg_, new = self._payload(cat)
+        self.assertEqual((new["walled"]["uid"], new["walled"]["would_refuse"]), ("h-user", True))
 
 
 if __name__ == "__main__":
