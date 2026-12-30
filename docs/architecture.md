@@ -382,33 +382,47 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   every catalog-level refusal, while the host checks (account exists, wall file
   and door trustworthy, `nono`/`agent-run` on PATH) stay in `unix_confine`
   (verified: `cowbell.py` `confine_target()`, `unix_confine()`).
-- Only a launch cowbell made records the resolved pair — `_record_here` and
-  `raise_harness` write `uid`/`wall` on the roster row, with a door wall stored
-  as `door:<command realpath>` so swapping one door command for another is a
-  changed wall. Writers for sittings cowbell did not start (`cmd_adopt`,
-  `pin_session_name`, `remember_live`) record neither key and do not overwrite
-  a pair already on a row for the same session; `bind_sitting` drops both keys
-  when it changes the row's session id (verified: `cowbell.py`
-  `_recorded_boundary()`, `_record_here()`, `raise_harness()`, `cmd_adopt()`,
-  `pin_session_name()`, `remember_live()`, `bind_sitting()`).
-- `cmd_enter` re-resolves the pair on resume and refuses when it changed. A
-  session id on the roster resolves from the roster row — a bare history hit
-  for the same session never supplies the boundary — and several roster rows
-  for one session id must agree on harness, `uid` and `wall` or the resume
-  refuses. A row with a recorded non-empty pair resumes only through its own
-  harness id: gone or not admitted refuses, there is no fallback by kind. Rows
-  `build_registry` skips (live, already listed, or not admitted) still claim
-  their session id, so the picker cannot re-offer the same session from
-  history. A row with no `uid` key resumes unchecked, and the recorded values
-  are untrusted text: compared and printed through `CONTROL_WIDE` cleaning,
-  never used to pick an account or build a command (verified: `cowbell.py`
-  `cmd_enter()`, `build_registry()`).
+- The boundary record belongs to the session, not a roster row:
+  `boundaries.json` in the state dir maps `{"schema": 1, "sessions":
+  {<session id>: {"harness", "uid", "wall"}}}`, loaded and saved exactly the
+  way `roster.json` is (`_open_regular`, schema check, `0600` temp file,
+  `O_EXCL|O_NOFOLLOW`, `os.replace`). A missing file is no records; an
+  unreadable or unparseable one refuses a resume the way a bad roster does.
+  Only a launch cowbell made writes it: `_record_here` and `raise_harness`,
+  with a door wall stored as `door:<command realpath>` so swapping one door
+  command for another is a changed wall (verified: `cowbell.py`
+  `boundaries_path()`, `load_boundaries()`, `save_boundaries()`,
+  `record_boundary()`, `_recorded_boundary()`, `_record_here()`,
+  `raise_harness()`).
+- A herdr launch can run before the session id exists: the row then carries
+  `pending_boundary` (`{"harness", "uid", "wall"}`) until `bind_sitting`
+  gives that row its first session id in the same pane and files it in the
+  ledger; `unbind_sitting` and a bind to another pane drop it unrecorded.
+  Writers for sittings cowbell did not start (`cmd_adopt`, `pin_session_name`,
+  `remember_live`) record nothing, and load_roster strips `uid`/`wall` left
+  on rows written before the move (verified: `cowbell.py` `bind_sitting()`,
+  `unbind_sitting()`, `cmd_adopt()`, `pin_session_name()`,
+  `remember_live()`, `load_roster()`).
+- `cmd_enter` looks the target's session id up in the ledger, as a string. A
+  session id the roster knows resolves from the roster row first — it knows
+  the pane and sitting name a bare history hit does not. No record: the
+  resume behaves as before this feature. A record: only the harness id the
+  record names may run it — gone or not admitted refuses, no fallback by
+  kind — and `confine_target` must resolve to the record's `uid` and `wall`
+  or the resume refuses. Rows `build_registry` skips (live, already listed,
+  or not admitted) still claim their session id, so the picker cannot
+  re-offer the same session from history. The recorded values are untrusted
+  text: compared and printed through `CONTROL_WIDE` cleaning, never used to
+  pick an account or build a command (verified: `cowbell.py` `cmd_enter()`,
+  `build_registry()`, `boundary_record()`).
 - The boundary catches catalog changes; it is not tamper protection — whoever
-  can write the roster file can delete or rewrite the record. It does not
-  notice: a `nono_profile`'s contents changed at the same path, a door or
-  wrapper script's contents or its own private sandbox, `nono_proxy_port` and
-  `--allow-cwd` changes, and the lane's flags, which come from today's
-  catalog.
+  can write the state directory can delete or rewrite the record. Sessions
+  launched before this record existed, sessions cowbell did not start, and a
+  new conversation inside a running session (a new session id) carry no
+  record and resume unchecked. It does not notice: a `nono_profile`'s
+  contents changed at the same path, a door or wrapper script's contents or
+  its own private sandbox, `nono_proxy_port` and `--allow-cwd` changes, and
+  the lane's flags, which come from today's catalog.
 - DRAFT — needs maintainer check: what `agent-run`, `nono`, and a "door" command
   actually enforce — they are external binaries; this tree only verifies how
   cowbell invokes them.
