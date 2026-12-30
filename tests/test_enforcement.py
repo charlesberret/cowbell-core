@@ -97,11 +97,15 @@ class LaneClasses(unittest.TestCase):
         self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
         lanes["green"] = ["--verbose"]
         self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
-        # -c sandbox_mode=... writes the same setting; the last word wins.
-        lanes["green"] = ["--sandbox", "read-only"]
-        self.assertEqual(cls(cat, h, "lane",
-                             spec("codex", lane="green", extra=["-c", "sandbox_mode=bogus"]),
-                             self.root), "requested")
+        # The --sandbox flag outranks -c sandbox_mode wherever they sit (codex-rs
+        # sandbox_mode_override); with no flag, -c decides and a bogus mode claims nothing.
+        for argv, want in ((["--sandbox", "read-only"], "os"), ([], "requested")):
+            lanes["green"] = argv
+            with self.subTest(argv=argv):
+                self.assertEqual(cls(cat, h, "lane",
+                                     spec("codex", lane="green", extra=["-c", "sandbox_mode=bogus"]),
+                                     self.root), want)
+        lanes["green"] = []
         self.assertEqual(cls(cat, h, "lane",
                              spec("codex", lane="green", extra=["-c", "sandbox_mode=workspace-write"]),
                              self.root), "os")
@@ -145,6 +149,7 @@ class ExtraArgvDecides(unittest.TestCase):
                 self.root), "")
         h = hm.harness_by_id(self.cat, "codex")
         for extra in (["--sandbox", "danger-full-access"], ["--yolo"],
+                      ["-sdanger-full-access"], ["-s=danger-full-access"],
                       ["-c", "sandbox_mode=danger-full-access"]):
             with self.subTest(extra=extra):
                 self.assertEqual(
@@ -155,6 +160,25 @@ class ExtraArgvDecides(unittest.TestCase):
             spec("claude", name="p", lane="green", extra=["--dangerously-skip-permissions"]),
             self.root, cols=80)
         self.assertIn("     permissions    green · no limit", body)
+
+    def test_codex_profile_without_a_sandbox_flag_is_requested(self):
+        self.cat["lanes"]["codex"]["green"] = []
+        h = hm.harness_by_id(self.cat, "codex")
+        for extra, want in ((["-c", "default_permissions=dev"], "requested"),
+                            (["-c", "sandbox_mode=read-only", "-c", "default_permissions=dev"], "requested"),
+                            (["-c", "default_permissions=:danger-full-access"], ""),
+                            (["-c", "sandbox_mode=read-only"], "os")):
+            with self.subTest(extra=extra):
+                self.assertEqual(
+                    cls(self.cat, h, "lane", spec("codex", lane="green", extra=extra), self.root), want)
+
+    def test_the_seed_codex_sheet_carries_the_caveat(self):
+        h = hm.harness_by_id(self.cat, "codex")
+        for lane, note in (("green", "codex permission profiles are ignored"),
+                           ("red", "codex runs with no sandbox")):
+            cmd = hm.sheet_body(self.cat, h, spec("codex", name="p", lane=lane), self.root, cols=80)[3]
+            with self.subTest(lane=lane):
+                self.assertTrue(any(note in line for line in cmd), cmd)
 
     def test_unknown_extra_words_keep_the_class(self):
         # a word whose effect on permissions cowbell does not know does not

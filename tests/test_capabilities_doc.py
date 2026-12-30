@@ -23,9 +23,13 @@ fails ``test_every_seed_lane_argv_is_classed`` until someone reads the flag
 and pins its class.
 """
 import re
+import sys
 import tomllib
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import cowbell  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SEED_PATH = REPO_ROOT / "harnesses.toml"
@@ -215,6 +219,17 @@ class CapabilitiesDoc(unittest.TestCase):
             "seed lane argv with no pinned class — judge each one's class "
             "(os / agent / requested / no-limit) against the vendor docs "
             "and pin it in LANE_CLASS:\n  " + "\n  ".join(missing))
+
+    def test_the_launch_sheet_agrees_with_the_pinned_classes(self):
+        for h in self.seed_rows:
+            for name in LANES:
+                pinned = _lane_class(self.cat, h, name)
+                if pinned == "—":
+                    continue  # no preset: the sheet calls the bare lane name requested
+                spec = cowbell.LaunchSpec(harness=h["id"], name="x", lane=name)
+                shown = cowbell.limit_enforcement(self.cat, h, "lane", spec, "/tmp") or "no-limit"
+                with self.subTest(harness=h["id"], lane=name):
+                    self.assertEqual(shown, pinned)
 
     def test_doc_defines_each_class_word(self):
         text = DOC_PATH.read_text()

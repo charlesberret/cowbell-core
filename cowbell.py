@@ -5420,32 +5420,12 @@ def _codex_session_override(pair: str) -> tuple[str, str] | None:
     return key, val.strip().strip("\"'")
 
 
-def lane_caveat(h: dict, argv: list[str]) -> str:
-    """A one-line caveat implied by the agent-side argv, "" when there is nothing to say.
-
-    Codex permission profiles (`default_permissions`) do not compose with the older
-    sandbox settings; `resolve_permission_config` (codex-rs
-    config/src/permission_config.rs) picks one by precedence, which for argv reads:
-    a `--sandbox`/`-s` flag, `--yolo` or the bypass flag sets `sandbox_mode_override`
-    and wins outright; else a `default_permissions` among the `-c`/`--config`
-    session flags wins over any `sandbox_mode`, so the profile governs — say
-    nothing, except the built-in `:danger-full-access`, which removes the sandbox;
-    else a session `sandbox_mode` decides. `--approve-for-me` (`--not-so-yolo`)
-    appends `sandbox_mode="workspace-write"` to those session flags after the
-    user's own `-c` strings (codex-rs utils/cli
-    `take_auto_review_config_overrides`), so it reads as a session `sandbox_mode`
-    that `-c sandbox_mode` cannot outrank — `-c default_permissions` still can.
-    A managed `allowed_permission_profiles` requirement is the one documented
-    exception: it keeps profiles in force where this says they are ignored.
-
-    Decided from the argv cowbell is about to pass, so a wrapper's own baked-in
-    flags stay invisible; words after `--` are positional, not options. An empty
-    caveat is not evidence of a sandbox: config.toml and a `--profile` selection
-    are never read, and an unreadable or unknown mode says nothing rather than
-    imply a sandbox that may not be there.
-    """
-    if h.get("kind") != "codex":
-        return ""
+def _codex_sandbox_state(argv: list[str]) -> str:
+    """What codex's sandbox will be for this agent-side argv, in codex's own precedence:
+    "none" (no sandbox), "sandboxed" (a read-only or workspace-write mode governs),
+    "profile" (a -c default_permissions governs), or "" when argv does not say or names
+    a mode this does not know. The caveat and the sheet's class both read this; the class
+    also drops to no limit on any bypass word, whatever codex's precedence would do."""
     bypass = False               # --yolo / the bypass flag: danger-full-access on presence
     auto = False                 # --approve-for-me appends sandbox_mode="workspace-write" last
     flag: str | None = None      # the last --sandbox/-s effect; "" = the mode never read
@@ -5479,16 +5459,42 @@ def lane_caveat(h: dict, argv: list[str]) -> str:
     if auto:  # appended after the user's -c strings: decides that layer's sandbox_mode
         cfg = "sandboxed"
     if bypass or flag == "nosandbox":
-        return "codex runs with no sandbox"
+        return "none"
     if flag is not None:  # a flag sets sandbox_mode_override: -c cannot reach it
-        return "codex permission profiles are ignored" if flag == "sandboxed" else ""
+        return flag
     if profile is not None:  # session-flags default_permissions outranks any sandbox_mode
-        return "codex runs with no sandbox" if profile == ":danger-full-access" else ""
-    if cfg == "nosandbox":
-        return "codex runs with no sandbox"
-    if cfg == "sandboxed":
-        return "codex permission profiles are ignored"
-    return ""
+        return "none" if profile == ":danger-full-access" else "profile"
+    return "none" if cfg == "nosandbox" else cfg or ""
+
+
+def lane_caveat(h: dict, argv: list[str]) -> str:
+    """A one-line caveat implied by the agent-side argv, "" when there is nothing to say.
+
+    Codex permission profiles (`default_permissions`) do not compose with the older
+    sandbox settings; `resolve_permission_config` (codex-rs
+    config/src/permission_config.rs) picks one by precedence, which for argv reads:
+    a `--sandbox`/`-s` flag, `--yolo` or the bypass flag sets `sandbox_mode_override`
+    and wins outright; else a `default_permissions` among the `-c`/`--config`
+    session flags wins over any `sandbox_mode`, so the profile governs — say
+    nothing, except the built-in `:danger-full-access`, which removes the sandbox;
+    else a session `sandbox_mode` decides. `--approve-for-me` (`--not-so-yolo`)
+    appends `sandbox_mode="workspace-write"` to those session flags after the
+    user's own `-c` strings (codex-rs utils/cli
+    `take_auto_review_config_overrides`), so it reads as a session `sandbox_mode`
+    that `-c sandbox_mode` cannot outrank — `-c default_permissions` still can.
+    A managed `allowed_permission_profiles` requirement is the one documented
+    exception: it keeps profiles in force where this says they are ignored.
+
+    Decided from the argv cowbell is about to pass, so a wrapper's own baked-in
+    flags stay invisible; words after `--` are positional, not options. An empty
+    caveat is not evidence of a sandbox: config.toml and a `--profile` selection
+    are never read, and an unreadable or unknown mode says nothing rather than
+    imply a sandbox that may not be there.
+    """
+    if h.get("kind") != "codex":
+        return ""
+    return {"none": "codex runs with no sandbox",
+            "sandboxed": "codex permission profiles are ignored"}.get(_codex_sandbox_state(argv), "")
 
 
 def harness_tools(h: dict) -> tuple[str, str]:
@@ -6351,31 +6357,11 @@ def _permission_flag_class(kind: str, argv: list) -> str:
 
 
 def _codex_lane_class(argv: list) -> str:
-    """Class a codex launch by the sandbox the final argv asks for: only
-    --sandbox read-only/workspace-write is a kernel wall, and
-    danger-full-access is no limit (caught as a bypass before this). A bogus
-    value, and argv with no sandbox flag at all, is merely requested — codex's
-    own defaults are not cowbell's to claim. `-c sandbox_mode=...` counts."""
-    mode, seen, i = "", False, 0
-    while i < len(argv):
-        a = str(argv[i])
-        if a in ("--sandbox", "-s"):
-            seen, mode = True, (str(argv[i + 1]) if i + 1 < len(argv) else "")
-            i += 2
-            continue
-        if a.startswith(("--sandbox=", "-s=")):
-            seen, mode = True, a.split("=", 1)[1]
-        elif a in ("-c", "--config") and i + 1 < len(argv):
-            key, _, val = str(argv[i + 1]).partition("=")
-            if key.strip() == "sandbox_mode":
-                seen, mode = True, val.strip().strip("'\"")
-            i += 1
-        i += 1
-    if mode == "danger-full-access":
-        return ""
-    if seen and mode in ("read-only", "workspace-write"):
-        return "os"
-    return "requested"
+    """Class a codex launch by the sandbox its final argv asks for: a read-only or
+    workspace-write mode is a kernel wall, no sandbox is no limit, and anything else (an
+    unknown mode, a permission profile, no sandbox flag) is merely requested: codex's own
+    defaults and profiles are not cowbell's to claim."""
+    return {"none": "", "sandboxed": "os"}.get(_codex_sandbox_state(argv), "requested")
 
 
 def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
@@ -6390,7 +6376,7 @@ def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
     except SystemExit:
         return "requested"
     if _argv_is_bypass(argv):
-        return ""
+        return ""  # a bypass word anywhere: claim nothing, even where an earlier flag may win
     if is_wrapper(h):
         return "requested"
     if h.get("kind") == "codex":
@@ -6553,13 +6539,11 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
         words = command_words(cat, h, spec, root, mode)
         chunks = _wrap_words(words, max(20, cols - 6))
         cmd = [f"  {paint('$', FAINT)} {paint(chunks[0], MUTED)}"] + [f"    {paint(c, MUTED)}" for c in chunks[1:]]
-        caveat = globals().get("lane_caveat")
-        if caveat:
-            # the agent-side command, never the confined one: `nono run … --`
-            # and `agent-run … --` put a `--` before the flags the caveat scans
-            note = str(caveat(h, _agent_command(cat, h, spec, mode)[0]) or "").strip()
-            if note:
-                cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(note, max(12, cols - 6)), FAINT)}")
+        # the agent-side command, never the confined one: `nono run … --` and
+        # `agent-run … --` put a `--` before the flags the caveat scans
+        note = lane_caveat(h, _agent_command(cat, h, spec, mode)[0])
+        if note:
+            cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(note, max(12, cols - 6)), FAINT)}")
     except SystemExit as e:
         cmd = [f"  {paint(str(e), RED)}"]
     return body, rows, keys, cmd

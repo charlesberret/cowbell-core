@@ -136,7 +136,7 @@ red    = ["--always-approve"]
 # the older sandbox settings — a --sandbox flag, or sandbox_mode in any loaded
 # config, makes codex ignore the profile (learn.chatgpt.com/docs/permissions).
 # These lanes keep --sandbox: it is an OS wall while profiles are beta, and
-# lane_caveat() reports when a profile is ignored. green = [] hands the lane to
+# the launch sheet says when a profile is ignored. green = [] hands the lane to
 # your profile — only for setups that set default_permissions and no
 # sandbox_mode in any config: with neither, codex falls back to workspace-write
 # in a trusted directory, so green would stop being read-only.
