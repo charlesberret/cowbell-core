@@ -517,6 +517,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Make `requires` a list of argvs, each a list of strings: `requires = [["model-server", "status"]]`. |
 | Source | `cowbell.py` |
 
+### refused — {} ran as {}; resuming it now resolves to {}. Restore the cat...
+
+| | |
+|--|--|
+| Message | `cowbell: refused — {} ran as {}; resuming it now resolves to {}. Restore the catalog entry or folder it ran under, or start a new session.` |
+| Cause | A launch cowbell made records the unix account and wall the session ran under in `boundaries.json` in the state dir (keyed by session id: harness, `uid`, `wall` — a door wall records `door:<command path>`), and the catalog now resolves to a different account, a different wall, or none — the resume would silently come back across a different boundary. |
+| Fix | Restore the catalog entry it ran under (the harness, place, or `[defaults]` `unix_user`/`nono_profile`/`wall`/`command`), or start a new session with `cowbell new`. Some sessions have no record and resume as before, with no check: those launched before this record existed, those cowbell did not start, a new conversation inside a running session (a new id), an agent started in the current terminal whose session id cowbell does not choose (a harness with no `session_id_flag`, and every wrapper or door), and one that exited before cowbell saw its session id in herdr. The record catches catalog changes; it is not tamper protection — whoever can write the state directory can delete or rewrite it, and it does not notice a profile's contents changed at the same path, a door or wrapper script's contents or its own private sandbox, `nono_proxy_port`/`--allow-cwd` changes, or the lane's flags (taken from today's catalog). |
+| Source | `cowbell.py` |
+
 ### refused — {} requires {!r}, which exited {}
 
 | | |
@@ -801,8 +810,17 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: {} uses harness {!r} which may not resume in {}` |
-| Cause | Harness id, install, or catalog field does not match what you asked for. |
-| Fix | Run `cowbell catalog`, install the agent CLI, or adjust harness/place settings. |
+| Cause | The harness the sitting was recorded under is gone from the catalog or not admitted by this place's `allow_harness`. For a session with a ledger record in `boundaries.json`, only the harness id the record names may resume it — there is no fallback to another harness of the same kind. |
+| Fix | Restore the harness to the catalog or the place's `allow_harness`, or start a new session with `cowbell new`. |
+| Source | `cowbell.py` |
+
+### {}: not a session boundary file
+
+| | |
+|--|--|
+| Message | `cowbell: {}: not a session boundary file` |
+| Cause | `boundaries.json` in the state directory is valid JSON but not the record of accounts and walls cowbell writes there. |
+| Fix | Restore the file from a backup if you have one. Moving it away lets cowbell run, but every session recorded in it then resumes with no account or wall check. |
 | Source | `cowbell.py` |
 
 ### {}: empty catalog
@@ -819,7 +837,7 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: {}: {}` |
-| Cause | A state or catalog file could not be opened or parsed; the first slot names the file, the second the OS or format error (for example `not a regular file` on a fifo or device, `Permission denied`, `not valid UTF-8`). |
+| Cause | A state or catalog file could not be opened or parsed (`roster.json`, `boundaries.json`, `pins.json`, the catalog); the first slot names the file, the second the OS or format error (for example `not a regular file` on a fifo or device, `Permission denied`, `not valid UTF-8`). |
 | Fix | Replace the named file with a regular file cowbell can read, or remove it and let cowbell recreate it. |
 | Source | `cowbell.py` |
 

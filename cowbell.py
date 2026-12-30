@@ -40,7 +40,9 @@ Stdlib only; python >= 3.11 (tomllib). The picker is raw termios/ANSI.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
+import fcntl
 import json
 import os
 import re
@@ -696,8 +698,16 @@ def occupant_same(row: dict, agent: dict, tab_label: str = "") -> bool:
 
 
 def bind_sitting(row: dict, live: dict) -> None:
-    """Copy the live occupant's pane, session, kind, and cwd onto a roster row."""
-    sid = live.get("session_id") or ((live.get("agent_session") or {}).get("value") or "")
+    """Copy the live occupant's pane, session, kind, and cwd onto a roster row.
+
+    A row a herdr launch left `pending_boundary` on — the launch ran before the
+    session id was known — files it under the FIRST session id this bind gives the
+    row in the same pane, if the agent is the kind it launched. Any other bind drops it
+    unrecorded: the boundary belongs to the session the launch made, not to whichever session the pane has now."""
+    sid = str(live.get("session_id") or ((live.get("agent_session") or {}).get("value") or ""))
+    same_pane = str(row.get("pane_id") or "") == str(live.get("pane_id") or "")
+    if sid or not same_pane:
+        file_pending(row, sid, live.get("pane_id") or "", live.get("kind") or live.get("agent") or "")
     if sid:
         row["session_id"] = sid
     live_kind = live.get("kind") or live.get("agent") or ""
@@ -728,6 +738,7 @@ def unbind_sitting(row: dict) -> None:
     row["tab_id"] = ""
     row["workspace_id"] = ""
     row["session_id"] = ""
+    row.pop("pending_boundary", None)  # never learned its session's id: nothing to record
 
 
 def git_root(path: str) -> str | None:
@@ -1118,6 +1129,15 @@ def harness_by_id(cat: dict, hid: str) -> dict | None:
     return None
 
 
+def _resume_harness(cat: dict, r: dict) -> dict | None:
+    """The harness a resume of this roster row would run: its id, else the first harness of
+    its kind. Writers record the boundary this resolves to, so a later resume compares like
+    with like."""
+    hid = r.get("harness") or r.get("kind") or ""
+    return harness_by_id(cat, hid) or next((x for x in cat.get("harness", []) if x.get("kind") == r.get("kind")),
+                                           None)
+
+
 def is_wrapper(h: dict) -> bool:
     return bool(h.get("command"))
 
@@ -1339,6 +1359,106 @@ def save_roster(rows: list[dict]) -> None:
     os.replace(tmp, p)
 
 
+def boundaries_path() -> Path:
+    return state_dir() / "boundaries.json"
+
+
+def boundaries_schema(p: Path | None = None) -> int:
+    p = p or boundaries_path()
+    try:
+        with _open_regular(p) as fh:
+            data = json.loads(fh.read())
+    except (OSError, ValueError):
+        return SCHEMA
+    return data.get("schema", SCHEMA) if isinstance(data, dict) else SCHEMA
+
+
+def load_boundaries() -> dict:
+    """Session id -> {"harness", "uid", "wall"}: the boundary each launch cowbell made ran
+    under. The record belongs to the session, not a roster row. An absent file is no
+    records; one that exists but cannot be read or parsed refuses the way the roster does."""
+    p = boundaries_path()
+    if not os.path.lexists(p):  # a dangling symlink is a file that cannot be read, not "no records"
+        return {"schema": SCHEMA, "sessions": {}}
+    try:
+        with _open_regular(p) as fh:
+            data = json.loads(fh.read())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"cowbell: {p}: {_file_error(e)}")
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    # a file that parses but is not a ledger must not read as "no records": that would
+    # resume every recorded session unchecked
+    if not isinstance(sessions, dict) or not all(isinstance(x, dict) for x in sessions.values()):
+        raise SystemExit(f"cowbell: {p}: not a session boundary file")
+    return {"schema": SCHEMA, "sessions": sessions}
+
+
+@contextlib.contextmanager
+def _boundaries_lock():
+    """One writer at a time: two launches read, add and replace the same file."""
+    p = state_dir() / "boundaries.lock"
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        raise SystemExit(f"cowbell: {p}: {_file_error(e)}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_boundaries() -> None:
+    """Refuse before a launch starts anything when its boundary could not be recorded."""
+    load_boundaries()
+    check_writable(boundaries_schema(), str(boundaries_path()))
+
+
+def save_boundaries(sessions: dict) -> None:
+    p = boundaries_path()
+    check_writable(boundaries_schema(p), str(p))
+    tmp = p.with_suffix(".json.tmp")
+    # the ledger names the accounts and walls sessions ran under — born 0600 like the roster
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"schema": SCHEMA, "sessions": sessions}, indent=2) + "\n")
+    os.replace(tmp, p)
+
+
+def record_boundary(session_id: str, boundary: dict) -> None:
+    """Write a launch's resolved harness/uid/wall under its session id. The record belongs
+    to the session, so rows may be rebound, adopted, renamed or merged without moving it."""
+    sid = str(session_id or "")
+    if not sid:
+        return
+    with _boundaries_lock():
+        sessions = dict(load_boundaries()["sessions"])
+        sessions[sid] = {"harness": str(boundary.get("harness") or ""),
+                         "uid": str(boundary.get("uid") or ""),
+                         "wall": str(boundary.get("wall") or "")}
+        save_boundaries(sessions)
+
+
+def file_pending(row: dict, sid: str, pane_id: str, kind: str) -> None:
+    """Take `pending_boundary` off a row, filing it under `sid` only when that is the session
+    the launch made: the row's first session id, in the same pane, of the launched kind."""
+    pending = row.pop("pending_boundary", None)
+    if (sid and isinstance(pending, dict) and not (row.get("session_id") or "")
+            and str(row.get("pane_id") or "") == str(pane_id or "")
+            and (not kind or kind == (pending.get("kind") or row.get("kind") or ""))):
+        record_boundary(sid, pending)
+
+
+def boundary_record(session_id: str) -> dict | None:
+    """The ledger record for this session id, else None. A session id is untrusted text —
+    the lookup is an exact string key in the state file, never a path or a command."""
+    sid = str(session_id or "")
+    if not sid:
+        return None
+    return load_boundaries()["sessions"].get(sid)
+
+
 def pins_path() -> Path:
     return state_dir() / "pins.json"
 
@@ -1429,7 +1549,7 @@ def clear_pref(root: str, hid: str) -> None:
 
 
 def rename_harness_refs(old: str, new: str) -> None:
-    """Point pins and roster rows at a renamed harness id. No-op when unchanged."""
+    """Point pins, roster rows and boundary records at a renamed harness id. No-op when unchanged."""
     if not old or not new or old == new:
         return
     data = load_pins()
@@ -1449,8 +1569,19 @@ def rename_harness_refs(old: str, new: str) -> None:
         if row.get("harness") == old:
             row["harness"] = new
             hit = True
+        pending = row.get("pending_boundary")
+        if isinstance(pending, dict) and pending.get("harness") == old:
+            pending["harness"] = new
+            hit = True
     if hit:
         save_roster(rows)
+    if any(x.get("harness") == old for x in load_boundaries()["sessions"].values()):
+        with _boundaries_lock():
+            sessions = load_boundaries()["sessions"]
+            for rec in sessions.values():
+                if rec.get("harness") == old:  # its account and wall are still compared on resume
+                    rec["harness"] = new
+            save_boundaries(sessions)
 
 
 def drop_harness_prefs(hid: str) -> None:
@@ -2089,8 +2220,11 @@ def build_registry(cat: dict, root: str, agents: list[dict], panes: list[dict], 
         cold_rows.append({**named, "status": "unknown" if pane_alive else "cold", "pane_alive": pane_alive})
     trace.event("names", ms=_ms(t_names), reads=n_names)
 
-    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane
-    seen_ids = {x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane.
+    # Rows skipped above (pane alive, already Active, harness not admitted) still claim
+    # their session id — history must not re-offer the same session under another harness.
+    seen_ids = ({x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+                | {x.get("session_id") for x in rows_here})
     for r in (history or []):
         if r.get("session_id") in seen_ids or (allowed and r.get("harness") not in allowed):
             continue
@@ -2968,10 +3102,10 @@ def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
     The level that names the uid names the wall: the harness's `unix_user`/`nono_profile`/
     `wall = "door"`, else the place's, else [defaults]'. Returns the resolved `uid` (the account
     name, "" for no drop), `prof`, `door`, `port`, and `wall` — the wall the sitting actually
-    launches behind ("door", the profile path, or ""; nothing confines a launch that names no
-    account, so a profile left with no unix_user does not count). The host checks — the account
-    exists, the wall file and the door are trustworthy, nono and agent-run are on PATH — stay in
-    unix_confine, so a resume can compare this resolution without touching them."""
+    launches behind ("door:<command path>", the profile path, or ""; nothing confines a launch
+    that names no account, so a profile left with no unix_user does not count). The host checks —
+    the account exists, the wall file and the door are trustworthy, nono and agent-run are on
+    PATH — stay in unix_confine, so a resume can compare this resolution without touching them."""
     root = launch_root(cat, root, h)
     pl = place_for(cat, root)
     hh, pp = h or {}, pl or {}
@@ -3012,9 +3146,42 @@ def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
             f"cowbell: refused — no unix_user for {tilde(root)}; "
             "set [places.*] unix_user or use agent-run <uid> -- …"
         )
+    command = val(hh, "command")
+    # the wall records the door's identity — a swap of one door command for another
+    # is a changed wall, not the same one
+    wall = (f"door:{os.path.realpath(command)}" if command else "door") if door else prof
     return {"root": root, "who": who, "uid": uid, "prof": prof, "door": door, "port": port,
-            "wall": ("door" if door else prof) if uid else "",
+            "wall": wall if uid else "",
             "own_folder": bool(h_uid and val(hh, "cwd")), "own_place": val(pp, "unix_user") == uid}
+
+
+def _recorded_boundary(cat: dict | None, root: str, h: dict | None) -> dict:
+    """The `uid`/`wall` a launch records in the boundary ledger for the session it starts:
+    what confine_target resolves for this launch. {} when there is no catalog to resolve
+    against, or when the resolution itself refuses — the session then resumes unchecked,
+    like one launched before this record existed."""
+    if cat is None:
+        return {}
+    try:
+        t = confine_target(cat, root, h)
+    except SystemExit:
+        return {}
+    return {"uid": t["uid"], "wall": t["wall"]}
+
+
+def _boundary_phrase(uid: str, wall: str) -> str:
+    """uid/wall (recorded or freshly resolved) as refusal text: 'lab' behind '/p.json', 'lab'
+    behind the door '/door', 'lab' with no wall, the invoking account with no wall. A value out
+    of the roster file is untrusted text — it is compared and, through the control-character
+    cleaning here, printed; it is never used to pick an account or to build a command."""
+    who = f"{CONTROL_WIDE.sub('', uid)!r}" if uid else "the invoking account"
+    if wall.startswith("door:"):
+        return f"{who} behind the door {CONTROL_WIDE.sub('', wall[5:])!r}"
+    if wall == "door":  # a row recorded before the door path was part of the record
+        return f"{who} behind a door"
+    if wall:
+        return f"{who} behind {CONTROL_WIDE.sub('', wall)!r}"
+    return f"{who} with no wall"
 
 
 def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) -> list[str]:
@@ -3100,7 +3267,7 @@ def _apply_name_source(row: dict, old: dict | None, name_source: str) -> None:
 def _record_here(h: dict, name: str, root: str, model: str, lane: str, allow: str, deny: str,
                  seat: Path | None, session: str, cmd: list[str], pane_id: str | None,
                  name_source: str = "", extra: list[str] | None = None, effort: str = "",
-                 dirs: list[str] | None = None) -> None:
+                 dirs: list[str] | None = None, cat: dict | None = None) -> None:
     rows, old = _sitting_kept(load_roster(), name, session)
     row = {"name": name, "cwd": root, "harness": h["id"], "kind": h["kind"], "model": model, "lane": lane,
            "allow": allow, "deny": deny, "seat": str(seat) if seat else "", "session_id": session,
@@ -3114,6 +3281,9 @@ def _record_here(h: dict, name: str, root: str, model: str, lane: str, allow: st
         row["extra"] = list(extra)
     _apply_name_source(row, old, name_source)
     rows.append(row)
+    bound = _recorded_boundary(cat, root, h)
+    if bound:  # before the roster and before exec: a ledger that cannot be written stops the launch
+        record_boundary(session, {"harness": h["id"], **bound})
     save_roster(rows)
 
 
@@ -3132,7 +3302,8 @@ def exec_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", la
                                 dirs=dirs)
     cmd = unix_confine(cat, root, cmd, h=h)
     exe = _here_exe(h, cmd)
-    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, None, name_source, extra, effort, dirs)
+    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, None, name_source, extra, effort,
+                 dirs, cat=cat)
     trace.event("exec", harness=h.get("id", ""), cmd=shell_join(redact_launch(cmd, extra)))
     sys.stdout.write("\x1b[H\x1b[2J" if sys.stdout.isatty() else "")
     print(f"  {paint(name, INK, bold=True)}  {paint(shell_join(cmd), MUTED)}  {paint(tilde(root), FAINT)}")
@@ -3152,6 +3323,7 @@ def spawn_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", l
     cmd, session = here_command(cat, h, name, model, lane, allow, deny, seat, resume_id, extra, effort=effort,
                                 dirs=dirs)
     cmd = unix_confine(cat, root, cmd, h=h)
+    check_boundaries()
     exe = _here_exe(h, cmd)
     expected = _expected_cwd(h, root)
 
@@ -3170,7 +3342,8 @@ def spawn_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", l
     except subprocess.SubprocessError as e:
         raise SystemExit(f"cowbell: refused — the launch folder moved under it ({e})")
     pane_id = f"pid:{proc.pid}"
-    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, pane_id, name_source, extra, effort, dirs)
+    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, pane_id, name_source, extra, effort,
+                 dirs, cat=cat)
     trace.event("spawn", harness=h.get("id", ""), pid=proc.pid, cmd=shell_join(redact_launch(cmd, extra)))
     return {"pane_id": pane_id, "pid": proc.pid}
 
@@ -3593,6 +3766,7 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     place = place_for(cat, root)
     base = ([h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv])
     confined = unix_confine(cat, root, base, h=h)
+    check_boundaries()
     # --pen is a new machine-list line (the place's workspace_label).
     # Otherwise create a tab in the project workspace that already exists (proj:<dir>).
     # reuse_pane resumes into a pane that is still present — never a new tab.
@@ -3641,6 +3815,7 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
                 pass
         raise
     session = launched_session or resume_id
+    bound = _recorded_boundary(cat, root, h)
     rows, old = _sitting_kept(load_roster(), name, session)
     row = {
         "name": name, "cwd": root, "harness": h["id"], "kind": h["kind"], "model": model, "lane": lane,
@@ -3648,6 +3823,10 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
         "session_id": session, "pane_id": pid, "tab_id": pane.get("tab_id"),
         "workspace_id": pane.get("workspace_id"), "created": (old or {}).get("created") or now(), "argv": argv,
     }
+    if bound and not session:
+        # a pane-run launch learns the session id only when herdr detects the agent:
+        # the boundary waits on the row until bind_sitting files it under that id
+        row["pending_boundary"] = {"harness": h["id"], "kind": h["kind"], **bound}
     if effort:
         row["effort"] = effort
     if dirs:
@@ -3657,6 +3836,8 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     _apply_name_source(row, old, name_source)
     rows.append(row)
     save_roster(rows)
+    if bound and session:
+        record_boundary(session, {"harness": h["id"], **bound})
     report_identity(pid, row["name"], h["kind"], model)   # one publish per raise
     # Tab stays the label create_tab was given. The pane border caches the
     # harness just launched; `cowbell reconcile` rewrites it from the agent Herdr detects.
@@ -4184,6 +4365,7 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
     root, place, _ = resolve_root(cat, root or ctx.cwd)
     scoped = scoped_catalog(cat, place)
     r = target
+    rows = None
     if r is None:
         rows = load_roster()
         hits = [x for x in rows if x.get("name") == name and at_or_beneath(x.get("cwd", ""), root)]
@@ -4213,6 +4395,15 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
                 raise SystemExit(f"cowbell: ambiguous session {name!r} matches: {matches}")
         else:
             raise SystemExit(f"cowbell: no session {name!r} on roster or in history")
+    # A session id the roster knows resolves from the roster row — it knows the pane and
+    # the sitting name a bare history hit for the same session does not carry.
+    sid = str(r.get("session_id") or "")
+    if sid:
+        if rows is None:
+            rows = load_roster()
+        bound = [x for x in rows if str(x.get("session_id") or "") == sid]
+        if bound and not any(x is r for x in bound):
+            r = bound[0]
     live = ctx.live.agent(r["name"])
     if live and live.get("pane_id"):
         print(ctx.live.focus({**live, "name": r["name"]}))
@@ -4221,12 +4412,26 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
         if r.get("pane_id") and a.get("pane_id") == r.get("pane_id"):
             print(ctx.live.focus({**a, "name": r["name"]}))
             return True
-    hid = r.get("harness") or r.get("kind") or ""
-    h = harness_by_id(scoped, hid) or next((x for x in scoped.get("harness", []) if x.get("kind") == r.get("kind")), None)
+    rname = CONTROL_WIDE.sub("", str(r.get("name") or name))
+    rec = boundary_record(sid)
+    # A ledger record binds the session to the harness id it launched under: whatever
+    # the row or history entry says, only that id may resume it — gone or not admitted
+    # refuses, there is no fallback by kind.
+    hid = str(rec.get("harness") or "") if rec is not None else str(r.get("harness") or r.get("kind") or "")
+    h = harness_by_id(scoped, hid) if rec is not None else _resume_harness(scoped, r)
     if not h:
         where = f"place {place['name']}" if place else "this catalog"
-        raise SystemExit(f"cowbell: {r['name']} uses harness {hid!r} which may not resume in {where}")
+        raise SystemExit(f"cowbell: {rname} uses harness {hid!r} which may not resume in {where}")
     cat = scoped
+    if rec is not None:  # a session with no record resumes as it always has
+        t = confine_target(cat, r.get("cwd") or root or ctx.cwd, h)
+        rec_uid, rec_wall = str(rec.get("uid") or ""), str(rec.get("wall") or "")
+        if (rec_uid, rec_wall) != (t["uid"], t["wall"]):
+            raise SystemExit(
+                f"cowbell: refused — {rname} ran as {_boundary_phrase(rec_uid, rec_wall)}; "
+                f"resuming it now resolves to {_boundary_phrase(t['uid'], t['wall'])}. "
+                "Restore the catalog entry or folder it ran under, or start a new session."
+            )
     seat = Path(r["seat"]) if r.get("seat") and Path(r["seat"]).is_file() else None
     r = {**r, "model": row_launch_model(h, r)}
     if shape is not None:
@@ -4379,17 +4584,29 @@ def cmd_adopt(ctx: Ctx, cat: dict, name: str | None = None, pane_id: str | None 
     base = slug(roster_as or sitting or (title if not noisy else kind))
     rows = load_roster()
     nm = unique_name(base, {r["name"] for r in rows if r.get("pane_id") != a.get("pane_id")})
+    sid = (a.get("agent_session") or {}).get("value") or ""
+    # Adopting computes no boundary. A row cowbell launched in this pane may still hold the
+    # one it was waiting to file; the ledger is keyed by session id, so a record still applies.
+    waiting = None
+    for r in rows:
+        if r.get("pane_id") == a.get("pane_id") and isinstance(r.get("pending_boundary"), dict):
+            if sid:
+                file_pending(r, str(sid), a.get("pane_id") or "", kind)
+            elif (r["pending_boundary"].get("kind") or r.get("kind")) == kind:
+                waiting = r["pending_boundary"]  # no id yet: the adopted row waits in its place
     rows = [r for r in rows if r.get("pane_id") != a.get("pane_id")]
     h = harness_by_id(cat, kind)
     cwd = a.get("cwd") or ctx.cwd
     place = place_for(cat, cwd)
     row = {
         "name": nm, "cwd": cwd, "harness": h["id"] if h else kind, "kind": kind,
-        "model": "", "lane": "", "session_id": (a.get("agent_session") or {}).get("value") or "",
+        "model": "", "lane": "", "session_id": sid,
         "pane_id": a.get("pane_id"), "tab_id": a.get("tab_id"), "workspace_id": a.get("workspace_id"),
         "label": title or nm, "created": now(), "source": "adopt",
         "place": (place or {}).get("name") or "",
     }
+    if waiting:
+        row["harness"], row["pending_boundary"] = waiting.get("harness") or row["harness"], waiting
     if roster_as:
         row["name_source"] = "pinned"  # an explicit name; a guessed one stays replaceable
     rows.append(row)
@@ -4413,7 +4630,8 @@ def pin_session_name(current: str, new: str, target: dict | None = None) -> str:
     """Pin `new` on the roster row `current` names, or whose session id is `current`.
 
     Works with herdr down: the badge publish is best-effort. A history row that
-    was never on the roster is added so the pin survives the next refresh.
+    was never on the roster is added so the pin survives the next refresh; it
+    gets no boundary record — only a launch cowbell made writes the ledger.
     """
     rows = load_roster()
     nm = accepted_pin(new)
@@ -5842,6 +6060,7 @@ def _rename_harness(old: str) -> str | None:
     new = slug(raw)
     if new == old:
         return None
+    check_boundaries()  # before the catalog changes: a ledger that cannot follow stops the rename
     harness_set_field(old, "id", new)
     rename_harness_refs(old, new)
     _rename_place_ids(old, new)
@@ -7035,7 +7254,9 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
     """Running agents go on the roster as they are seen, so they can be resumed later. No adopt step.
 
     A cold sitting whose session, name+cwd, or unique cwd matches is rebound
-    instead of minting a second name (herdr-dev-2).
+    instead of minting a second name (herdr-dev-2). Rows made here carry no
+    boundary — only a launch cowbell made writes the ledger, keyed by session id,
+    so a session that already has a record keeps it however its row is rebound.
     """
     taken = {r["name"] for r in rows}
     live_ids = {str(x.get("pane_id") or "") for x in reg["live"] if x.get("pane_id")}
@@ -7044,7 +7265,9 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
     for r in reg["live"]:
         if r.get("on_roster") or not r.get("session_id"):
             continue
-        cold = [x for x in rows if not x.get("pane_id") or str(x.get("pane_id") or "") not in live_ids]
+        # a row still waiting for its own session id is not another session's to take
+        cold = [x for x in rows if "pending_boundary" not in x
+                and (not x.get("pane_id") or str(x.get("pane_id") or "") not in live_ids)]
         hit = _reclaim_cold(r, cold)
         if hit:
             bind_sitting(hit, r)
@@ -7052,10 +7275,11 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
             reclaimed += 1
             continue
         name = unique_name(slug(r["name"]) or slug(r.get("kind") or "agent"), taken)
-        rows.append({"name": name, "cwd": r["cwd"], "harness": r["harness"], "kind": r["kind"], "model": "",
-                     "lane": "", "session_id": r["session_id"], "pane_id": r["pane_id"],
-                     "workspace_id": r.get("workspace_id"), "label": r["name"], "created": now(),
-                     "last_seen": now()[:10], "place": r.get("place", ""), "source": "seen"})
+        row = {"name": name, "cwd": r["cwd"], "harness": r["harness"], "kind": r["kind"], "model": "",
+               "lane": "", "session_id": r["session_id"], "pane_id": r["pane_id"],
+               "workspace_id": r.get("workspace_id"), "label": r["name"], "created": now(),
+               "last_seen": now()[:10], "place": r.get("place", ""), "source": "seen"}
+        rows.append(row)
         r["on_roster"] = True
         taken.add(name)
         added += 1
