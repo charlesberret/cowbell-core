@@ -111,9 +111,13 @@ class StartRowAccount(unittest.TestCase):
 
     def test_a_row_with_its_own_cwd_outside_the_place_is_not_given_the_place_account(self):
         # the launch moves to the row's own cwd before the place is looked up
-        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~")) as own:
-            cat = _cat([_h("pi", cwd=os.path.realpath(own))])
-            self.assertNotIn("runs as", line(_reg(_startable("pi")), "pi", **at(cat)))
+        with tempfile.TemporaryDirectory() as own, \
+                mock.patch.object(hm, "_uid_owns", return_value=True):
+            cat = at(_cat([_h("pi", cwd=os.path.realpath(own))]))
+            self.assertEqual(hm._runs_as(cat["cat"], cat["cat"]["harness"][0], ROOT), ("", False))
+            text = line(_reg(_startable("pi")), "pi", **cat)
+        self.assertNotIn("runs as", text)
+        self.assertNotIn("refused", text)
 
     def test_a_catalog_refusal_is_said_on_the_row(self):
         cat = _cat([_h("pi", nono_profile="/p.json")])  # a wall with no account of its own

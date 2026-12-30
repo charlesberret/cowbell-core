@@ -78,8 +78,13 @@ class RunsAsOwnCwd(unittest.TestCase):
     def setUp(self):
         self.cat = load_seed()
         self.place = tempfile.mkdtemp()
-        self.home = tempfile.mkdtemp(dir=os.path.expanduser("~/.cache"))
-        self.addCleanup(os.rmdir, self.home)
+        # a harness folder must belong to the caller: a throwaway one, with that check answered
+        base = tempfile.TemporaryDirectory()
+        self.addCleanup(base.cleanup)
+        self.home = os.path.realpath(base.name)
+        owns = mock.patch.object(hm, "_uid_owns", return_value=True)
+        owns.start()
+        self.addCleanup(owns.stop)
         self._color = mock.patch.object(hm, "color_on", return_value=False)
         self._color.start()
         self.addCleanup(self._color.stop)

@@ -83,6 +83,7 @@ def agent(pane, kind, cwd, status="idle", title="", sid="s1"):
 _SENTINEL_DIR = None
 _SENTINEL_LOG = None
 _SAVED_DEBUG = None
+_SAVED_XDG = {}
 
 
 def setUpModule():
@@ -99,9 +100,19 @@ def setUpModule():
     stub.chmod(0o755)
     os.environ["HERDR_BIN_PATH"] = str(stub)
     os.environ["HERDR_SOCKET_PATH"] = str(base / "no.sock")
+    # the fallback once a test drops COWBELL_STATE_DIR or COWBELL_CONFIG_DIR: never the
+    # developer's own ~/.local/state/cowbell and ~/.config/cowbell
+    for var, sub in (("XDG_STATE_HOME", "state"), ("XDG_CONFIG_HOME", "config")):
+        _SAVED_XDG[var] = os.environ.get(var)
+        os.environ[var] = str(base / sub)
 
 
 def tearDownModule():
+    for var, old in _SAVED_XDG.items():
+        if old is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = old
     if _SAVED_DEBUG is not None:
         os.environ["COWBELL_DEBUG"] = _SAVED_DEBUG
     if _SENTINEL_DIR:
