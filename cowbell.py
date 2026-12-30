@@ -4442,8 +4442,9 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     h = harness_by_id(cat, hid)
     if not h:
         raise SystemExit(f"cowbell: unknown harness {hid!r} (see: cowbell catalog)")
-    if unavailable_reason(h):
-        raise SystemExit(f"cowbell: {unavailable_reason(h)}")
+    unavailable = unavailable_reason(h)
+    if unavailable and not dry_run:
+        raise SystemExit(f"cowbell: {unavailable}")
     lane = lane or harness_lane(h, cat)
     allow = allow or harness_tools(h)[0]
     deny = deny or harness_tools(h)[1]
@@ -4457,19 +4458,23 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     if dirs and not h.get("add_dir_flag"):
         raise SystemExit(f"cowbell: {hid} has no add_dir_flag in the catalog; --add-dir has nowhere to go")
     seat = None if (no_seat or not prompt_flag(h)) else seat_file(root)
-    gate(h, root, interactive=False, assume_yes=assume_yes)
     base = slug(name or h["id"])
     if dry_run:
-        # Preview only: the sheet and its command, no roster read, no requires
-        # or check, nothing started. Refusals above (place rules, a missing
-        # wall, trust) still refuse; a confine refusal shows in the command.
+        # Preview only: the sheet and its command; the roster stays unread and
+        # nothing starts. What a real launch would refuse is still refused —
+        # after whatever of the sheet prints, with the reason on the way out.
         spec = LaunchSpec(harness=h["id"], name=base, model=model, effort=effort, lane=lane,
                           allow=allow, deny=deny, seat=str(seat) if seat else "",
                           extra=list(extra or []), dirs=list(dirs))
         cols = min(shutil.get_terminal_size((80, 24))[0], 80)
         body, _rows, _keys, cmd_lines = sheet_body(cat, h, spec, root, ctx.mode, cols)
         print("\n".join([""] + body + [""] + cmd_lines))
+        if unavailable:
+            raise SystemExit(f"cowbell: {unavailable}")
+        gate(h, root, interactive=False, assume_yes=assume_yes)
+        command_words(cat, h, spec, root, ctx.mode)  # the refusal the command area shows
         return
+    gate(h, root, interactive=False, assume_yes=assume_yes)
     nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
     pane = launch(cat, h, nm, root, ctx, model, lane, allow, deny, seat, extra=extra, focus=focus, spawn=spawn,
                   pen=pen, split=split, name_source="pinned" if name else "", effort=effort, dirs=dirs or None)
@@ -6131,28 +6136,42 @@ def spec_argv(cat: dict, h: dict, spec: LaunchSpec) -> list[str]:
                       dirs=spec.dirs or None)
 
 
+def _agent_command(cat: dict, h: dict, spec: LaunchSpec, mode: str = "tab") -> tuple[list[str], str]:
+    """The command the agent (or its wrapper) parses, before any wall or uid
+    wrapper is put around it, and the session id this launch runs under (""
+    when the agent picks its own id)."""
+    if mode == "here":
+        return here_command(cat, h, spec.name, *spec.launch_args(), resume_id=spec.resume_id,
+                            extra=spec.extra or None, effort=spec.effort, dirs=spec.dirs or None)
+    argv = spec_argv(cat, h, spec)
+    return ([h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv]), spec.resume_id
+
+
 def spec_command(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab") -> list[str]:
     """The command line this spec runs, uid drop included. In this terminal a new
     session id is shown as `<new id>`; cowbell picks the real one at launch."""
-    if mode == "here":
-        cmd, session = here_command(cat, h, spec.name, *spec.launch_args(), resume_id=spec.resume_id,
-                                    extra=spec.extra or None, effort=spec.effort, dirs=spec.dirs or None)
-        if session and session != spec.resume_id:
-            cmd = ["<new id>" if p == session else p for p in cmd]
-    else:
-        argv = spec_argv(cat, h, spec)
-        cmd = [h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv]
+    cmd, session = _agent_command(cat, h, spec, mode)
+    if session and session != spec.resume_id:
+        cmd = ["<new id>" if p == session else p for p in cmd]
     return unix_confine(cat, root, cmd, h=h)
+
+
+def command_words(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab") -> list[str]:
+    """The displayed words of the command line, each one quote-checked the way
+    the sheet checks it — so a refusal the command area shows is raised here."""
+    return [w if w == "<new id>" else shell_join([w])
+            for w in spec_command(cat, h, spec, root, mode)]
 
 
 # Limit-enforcement classes: who actually holds a limit the sheet shows.
 #   os        — the kernel holds it: a real drop to another unix account, a nono
 #               wall, codex --sandbox read-only/workspace-write.
-#   agent     — only the launched program's own code honours it: claude and grok
-#               permission modes, tool allow/deny flags, pi --tools, omp
-#               --approval-mode, --add-dir, a door's own sandbox.
-#   requested — merely asked for: the agent has no flag for it, or a wrapper
-#               script may ignore the appended argv.
+#   agent     — only the launched program's own code honours it: a permission
+#               flag cowbell recognizes carrying a value it knows is not a
+#               bypass; tool allow/deny flags and --add-dir.
+#   requested — merely asked for: the agent has no flag for it, a wrapper
+#               script may ignore the appended argv, or the argv carries no
+#               permission flag whose value cowbell can vouch for.
 #   ""        — the row sets no limit; a bypass lane shows "no limit" wording,
 #               never a class that sounds protective.
 # Unknown kinds and hand-edited argv fall to the weaker class, never up to os.
@@ -6160,64 +6179,115 @@ ENFORCE_CLASSES = ("requested", "agent", "os")
 _CLASS_RANK = {"": 0, "requested": 1, "agent": 2, "os": 3}
 LIMIT_ROWS = ("lane", "allow", "deny", "dirs", "runs_as")
 
-# Lane argv words meaning "no prompts, no wall".
+# Lane argv words meaning "no prompts, no wall" — alone, or as the value of a
+# --flag=value pair (codex -c sandbox_mode=danger-full-access).
 _BYPASS_WORDS = {
     "--always-approve", "--auto-approve", "--accept-all", "--yolo",
     "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
-    "yolo", "bypassPermissions", "danger-full-access",
+    "yolo", "bypasspermissions", "danger-full-access",
 }
 
 
 def _argv_is_bypass(argv: list) -> bool:
-    return any("bypass" in (a := str(x).lower()) or a in _BYPASS_WORDS for x in argv)
+    """Any word in the agent-side argv that opens the gates: a known bypass flag
+    or value, anything spelling 'bypass', or one of those as a --flag=value."""
+    for x in argv:
+        a = str(x).lower()
+        if "bypass" in a or a in _BYPASS_WORDS or a.rsplit("=", 1)[-1] in _BYPASS_WORDS:
+            return True
+    return False
+
+
+# The flag that carries a kind's permissions setting, and the values cowbell
+# knows are not a bypass; the agent takes the last occurrence. A comma list of
+# tool words for pi --tools only ever narrows the toolset, so a well-formed
+# list counts. A kind with no entry, a launch whose argv has none of these
+# flags, and a value not listed are all merely "requested".
+_TOOLS_VALUE = re.compile(r"[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*")
+_PERMISSION_FLAG = {
+    "claude": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk"}),
+    "grok": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk", "auto"}),
+    "pi": ("--tools", _TOOLS_VALUE),
+    "omp": ("--approval-mode", {"always-ask", "write"}),
+}
+
+
+def _last_flag_value(argv: list, flag: str) -> str | None:
+    """The value `flag` last takes in agent-side argv ("" when it trails with
+    none, None when absent). The --flag=value spelling counts too."""
+    found = None
+    for i, x in enumerate(argv):
+        a = str(x)
+        if a == flag:
+            found = str(argv[i + 1]) if i + 1 < len(argv) else ""
+        elif a.startswith(flag + "="):
+            found = a.split("=", 1)[1]
+    return found
+
+
+def _permission_flag_class(kind: str, argv: list) -> str:
+    """'agent' when kind's permission flag is present in argv with a value
+    cowbell knows is not a bypass; 'requested' when the kind is unknown, the
+    flag is absent, or the value is one cowbell cannot vouch for."""
+    entry = _PERMISSION_FLAG.get(kind)
+    if not entry:
+        return "requested"
+    value = _last_flag_value(argv, entry[0])
+    if value is None:
+        return "requested"
+    accepted = entry[1]
+    ok = bool(accepted.fullmatch(value)) if hasattr(accepted, "fullmatch") else value in accepted
+    return "agent" if ok else "requested"
 
 
 def _codex_lane_class(argv: list) -> str:
-    """Class a codex lane by the argv it emits, not the lane name: only
-    --sandbox read-only/workspace-write is a kernel wall. Any other flag is
-    codex's own code, and a hand edit falls to the weaker class, never up to os."""
-    mode, i = "", 0
+    """Class a codex launch by the sandbox the final argv asks for: only
+    --sandbox read-only/workspace-write is a kernel wall, and
+    danger-full-access is no limit (caught as a bypass before this). A bogus
+    value, and argv with no sandbox flag at all, is merely requested — codex's
+    own defaults are not cowbell's to claim. `-c sandbox_mode=...` counts."""
+    mode, seen, i = "", False, 0
     while i < len(argv):
         a = str(argv[i])
-        if a in ("--sandbox", "-s") and i + 1 < len(argv):
-            mode, i = str(argv[i + 1]), i + 2
+        if a in ("--sandbox", "-s"):
+            seen, mode = True, (str(argv[i + 1]) if i + 1 < len(argv) else "")
+            i += 2
             continue
         if a.startswith(("--sandbox=", "-s=")):
-            mode = a.split("=", 1)[1]
+            seen, mode = True, a.split("=", 1)[1]
+        elif a in ("-c", "--config") and i + 1 < len(argv):
+            key, _, val = str(argv[i + 1]).partition("=")
+            if key.strip() == "sandbox_mode":
+                seen, mode = True, val.strip().strip("'\"")
+            i += 1
         i += 1
-    if mode in ("read-only", "workspace-write"):
-        return "os"
     if mode == "danger-full-access":
         return ""
-    return "agent"
+    if seen and mode in ("read-only", "workspace-write"):
+        return "os"
+    return "requested"
 
 
-def _lane_argv(cat: dict, h: dict, lane: str) -> list:
-    """The argv the lane actually emits — nothing when the kind has no table for
-    it, or when a wrapper script would not get it appended."""
-    lane_map = (cat.get("lanes") or {}).get(h.get("kind") or "", {})
-    if not isinstance(lane_map, dict) or lane not in lane_map:
-        return []
-    if is_wrapper(h) and lane != (h.get("lane") or ""):
-        return []
-    return list(lane_map[lane] or [])
-
-
-def _lane_class(cat: dict, h: dict, lane: str) -> str:
-    if not lane:
+def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
+    """Who holds the permissions lane the spec asks for, classified from the
+    agent-side argv the launch builds — lane words, tool and directory flags,
+    and the passthrough after `--` — never from the lane name alone. A known
+    bypass anywhere is no limit; what cowbell cannot vouch for is requested."""
+    if not (spec.lane or ""):
+        return ""
+    try:
+        argv = spec_argv(cat, h, spec)
+    except SystemExit:
+        return "requested"
+    if _argv_is_bypass(argv):
         return ""
     if is_wrapper(h):
         return "requested"
-    argv = _lane_argv(cat, h, lane)
-    if not argv:
-        return "" if lane == "red" else "requested"
-    if _argv_is_bypass(argv):
-        return ""
     if h.get("kind") == "codex":
         return _codex_lane_class(argv)
-    if lane == "red":
+    if spec.lane == "red":
         return ""
-    return "agent"
+    return _permission_flag_class(h.get("kind") or "", argv)
 
 
 def _resolved_wall(cat: dict, h: dict, pl: dict | None) -> tuple[str, str, bool]:
@@ -6234,26 +6304,26 @@ def _resolved_wall(cat: dict, h: dict, pl: dict | None) -> tuple[str, str, bool]
 
 def _runs_as_class(cat: dict, h: dict, pl: dict | None) -> str:
     """os when the account boundary is kernel-held — a real drop to another uid,
-    or a nono wall. A door classes like own-code enforcement: the command raises
-    its own sandbox and cowbell does not verify it; the sheet labels it door,
-    not plain os."""
+    or a nono wall. A door, and an account this host cannot name, are only
+    requested: cowbell cannot verify either one, so it claims less (the launch
+    still refuses an unknown account; the sheet labels a door, not plain os)."""
     uid, prof, door = _resolved_wall(cat, h, pl)
     if not uid:
         return ""
     if door:
-        return "agent"
+        return "requested"
     try:
         import pwd
         drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
     except (ImportError, KeyError):
-        drop = True  # an account we cannot resolve refuses at launch; the ask was still a drop
+        return "requested"
     return "os" if (drop or prof) else ""
 
 
 def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, pl: dict | None) -> str:
     """The class a row's own settings earn, before any `enforce` override."""
     if key == "lane":
-        return _lane_class(cat, h, spec.lane or "")
+        return _lane_class(cat, h, spec)
     if key in ("allow", "deny"):
         val = spec.allow if key == "allow" else spec.deny
         if not val:
@@ -6360,19 +6430,24 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
     uid = (h.get("unix_user") or (place_for(cat, root) or {}).get("unix_user")
            or (cat.get("defaults") or {}).get("unix_user") or "")
     runs_as = f"{'runs as':<14}"
+    who = uid or os.environ.get("USER") or "you"
     tag = _limit_tag(cat, h, "runs_as", spec, root)
+    if tag == "door (own sandbox)" and \
+            len(f"     {runs_as} {who} · door (own sandbox, not verified)") <= cols:
+        tag = "door (own sandbox, not verified)"  # cowbell does not check the door — say so when it fits
     suffix = f" · {tag}" if tag else ""
     body.append(f"     {paint(runs_as, SECONDARY)} "
-                f"{paint(uid, GOLD) if uid else paint(os.environ.get('USER') or 'you', FAINT)}"
+                f"{paint(uid, GOLD) if uid else paint(who, FAINT)}"
                 f"{paint(suffix, FAINT)}")
     try:
-        argv_run = spec_command(cat, h, spec, root, mode)
-        words = [w if w == "<new id>" else shell_join([w]) for w in argv_run]
+        words = command_words(cat, h, spec, root, mode)
         chunks = _wrap_words(words, max(20, cols - 6))
         cmd = [f"  {paint('$', FAINT)} {paint(chunks[0], MUTED)}"] + [f"    {paint(c, MUTED)}" for c in chunks[1:]]
         caveat = globals().get("lane_caveat")
         if caveat:
-            note = str(caveat(h, argv_run) or "").strip()
+            # the agent-side command, never the confined one: `nono run … --`
+            # and `agent-run … --` put a `--` before the flags the caveat scans
+            note = str(caveat(h, _agent_command(cat, h, spec, mode)[0]) or "").strip()
             if note:
                 cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(note, max(12, cols - 6)), FAINT)}")
     except SystemExit as e:

@@ -89,19 +89,34 @@ class LaneClasses(unittest.TestCase):
         self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "")
         lanes["green"] = ["--sandbox=workspace-write"]
         self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "os")
+        # No sandbox flag in the final argv: codex's own defaults are not
+        # cowbell's to claim — approval policy alone is merely requested.
         lanes["green"] = ["--ask-for-approval", "never"]
-        self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "agent")
+        self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
+        lanes["green"] = ["--sandbox", "bogus"]
+        self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
+        lanes["green"] = ["--verbose"]
+        self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
+        # -c sandbox_mode=... writes the same setting; the last word wins.
+        lanes["green"] = ["--sandbox", "read-only"]
+        self.assertEqual(cls(cat, h, "lane",
+                             spec("codex", lane="green", extra=["-c", "sandbox_mode=bogus"]),
+                             self.root), "requested")
+        self.assertEqual(cls(cat, h, "lane",
+                             spec("codex", lane="green", extra=["-c", "sandbox_mode=workspace-write"]),
+                             self.root), "os")
 
     def test_hand_edited_argv_falls_weaker_never_os(self):
         cat = load_seed()
-        # A claude lane edited to argv we do not parse stays at agent, never os.
+        # A claude lane edited to argv carrying no permission flag is merely
+        # requested — cowbell cannot vouch for it, and never calls it os.
         h = hm.harness_by_id(cat, "claude")
         cat["lanes"]["claude"]["green"] = ["--sandbox", "read-only"]
-        self.assertEqual(cls(cat, h, "lane", spec("claude", lane="green"), self.root), "agent")
-        # An unknown kind with flags is at most agent-honoured.
+        self.assertEqual(cls(cat, h, "lane", spec("claude", lane="green"), self.root), "requested")
+        # An unknown kind with flags is at most requested.
         cat["lanes"]["zork"] = {"green": ["--wall", "hard"]}
         z = {"id": "zork", "kind": "zork"}
-        self.assertEqual(cls(cat, z, "lane", spec("zork", lane="green"), self.root), "agent")
+        self.assertEqual(cls(cat, z, "lane", spec("zork", lane="green"), self.root), "requested")
 
     def test_allow_deny_dirs(self):
         h = hm.harness_by_id(self.cat, "claude")
@@ -112,6 +127,107 @@ class LaneClasses(unittest.TestCase):
         self.assertEqual(cls(self.cat, no_flag, "allow", spec("claude", allow="Read")), "requested")
         self.assertEqual(cls(self.cat, h, "dirs", spec("claude", dirs=["/tmp"])), "agent")
         self.assertEqual(cls(self.cat, h, "dirs", spec("claude")), "")
+
+
+class ExtraArgvDecides(unittest.TestCase):
+    """Words after `--` reach the agent: the lane class reads the final
+    agent-side argv, never the lane table alone."""
+
+    def setUp(self):
+        self.cat = load_seed()
+        self.root = tempfile.mkdtemp()
+
+    def test_extra_bypass_is_no_limit(self):
+        h = hm.harness_by_id(self.cat, "claude")
+        self.assertEqual(
+            cls(self.cat, h, "lane",
+                spec("claude", lane="green", extra=["--dangerously-skip-permissions"]),
+                self.root), "")
+        h = hm.harness_by_id(self.cat, "codex")
+        for extra in (["--sandbox", "danger-full-access"], ["--yolo"],
+                      ["-c", "sandbox_mode=danger-full-access"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(
+                    cls(self.cat, h, "lane", spec("codex", lane="green", extra=extra), self.root), "")
+        # the sheet says "no limit", never a protective class
+        body, _, _, _ = hm.sheet_body(
+            self.cat, hm.harness_by_id(self.cat, "claude"),
+            spec("claude", name="p", lane="green", extra=["--dangerously-skip-permissions"]),
+            self.root, cols=80)
+        self.assertIn("     permissions    green · no limit", body)
+
+    def test_unknown_extra_words_keep_the_class(self):
+        # a word whose effect on permissions cowbell does not know does not
+        # downgrade the lane; only a known bypass or an unverifiable value does
+        h = hm.harness_by_id(self.cat, "claude")
+        self.assertEqual(
+            cls(self.cat, h, "lane", spec("claude", lane="green", extra=["--verbose"]), self.root),
+            "agent")
+
+    def test_extra_permission_flag_last_wins(self):
+        h = hm.harness_by_id(self.cat, "claude")
+        # the agent takes the last flag: a later known value keeps the class,
+        # an unrecognized one drops it to requested
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("claude", lane="green", extra=["--permission-mode", "plan"]),
+                             self.root), "agent")
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("claude", lane="green", extra=["--permission-mode", "bogus"]),
+                             self.root), "requested")
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("claude", lane="green", extra=["--permission-mode=bogus"]),
+                             self.root), "requested")
+
+    def test_tools_lane_conflict_last_wins(self):
+        # pi's tools allow flag is the same word as its permission flag —
+        # the last one in the final argv wins
+        h = hm.harness_by_id(self.cat, "pi")
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("pi", lane="green", allow="read,write"), self.root), "agent")
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("pi", lane="green", allow="*"), self.root), "requested")
+
+
+class PermissionFlagTable(unittest.TestCase):
+    """kind -> permission flag -> accepted non-bypass values; everything else
+    is merely requested."""
+
+    def setUp(self):
+        self.cat = load_seed()
+        self.root = tempfile.mkdtemp()
+
+    def lane_with(self, hid, argv):
+        h = hm.harness_by_id(self.cat, hid)
+        self.cat["lanes"][h["kind"]]["green"] = argv
+        return cls(self.cat, h, "lane", spec(hid, lane="green"), self.root)
+
+    def test_claude_permission_mode(self):
+        self.assertEqual(self.lane_with("claude", ["--permission-mode", "plan"]), "agent")
+        self.assertEqual(self.lane_with("claude", ["--permission-mode=acceptEdits"]), "agent")
+        self.assertEqual(self.lane_with("claude", ["--permission-mode", "bogus"]), "requested")
+        self.assertEqual(self.lane_with("claude", ["--permission-mode=bogus"]), "requested")
+        self.assertEqual(self.lane_with("claude", ["--permission-mode"]), "requested")
+        # argv with no flag known to be a permission flag for the kind
+        self.assertEqual(self.lane_with("claude", ["--verbose"]), "requested")
+
+    def test_grok_and_omp(self):
+        self.assertEqual(self.lane_with("grok", ["--permission-mode", "auto"]), "agent")
+        self.assertEqual(self.lane_with("grok", ["--permission-mode", "bogus"]), "requested")
+        self.assertEqual(self.lane_with("omp", ["--approval-mode", "always-ask"]), "agent")
+        self.assertEqual(self.lane_with("omp", ["--approval-mode", "bogus"]), "requested")
+        self.assertEqual(self.lane_with("omp", ["--approval-mode", "yolo"]), "")
+
+    def test_pi_tools(self):
+        self.assertEqual(self.lane_with("pi", ["--tools", "read,shell"]), "agent")
+        self.assertEqual(self.lane_with("pi", ["--tools", "read, write"]), "requested")
+        self.assertEqual(self.lane_with("pi", ["--tools", ""]), "requested")
+        self.assertEqual(self.lane_with("pi", ["--verbose"]), "requested")
+
+    def test_kind_with_no_table_entry_is_requested(self):
+        self.cat["lanes"]["zork"] = {"green": ["--permission-mode", "plan"]}
+        z = {"id": "zork", "kind": "zork"}
+        self.assertEqual(cls(self.cat, z, "lane", spec("zork", lane="green"), self.root),
+                         "requested")
 
 
 class WrapperRows(unittest.TestCase):
@@ -133,6 +249,64 @@ class WrapperRows(unittest.TestCase):
         self.assertEqual(cls(self.cat, self.h, "allow", spec("lob", allow="read"), self.root),
                          "requested")
 
+    def test_wrapper_bypass_is_no_limit(self):
+        # a bypass in the argv the wrapper actually gets is no limit —
+        # classified before the 'script may ignore it' caveat applies
+        h = {"id": "lob", "kind": "claude", "command": "/x/lob", "lane": "red"}
+        self.assertEqual(cls(self.cat, h, "lane", spec("lob", lane="red"), self.root), "")
+        self.assertEqual(cls(self.cat, self.h, "lane",
+                             spec("lob", lane="green", extra=["--yolo"]), self.root), "")
+        self.assertEqual(cls(self.cat, self.h, "lane", spec("lob", lane="green"), self.root),
+                         "requested")
+
+
+class LaneCaveat(unittest.TestCase):
+    """lane_caveat sees the agent-side command, never the confined one:
+    `nono run … --` and `agent-run <user> --` put a `--` before the flags
+    the caveat scans, so the caveat would vanish exactly when a wall is up."""
+
+    def setUp(self):
+        self.cat = load_seed()
+        self.root = tempfile.mkdtemp()
+        self._color = mock.patch.object(hm, "color_on", return_value=False)
+        self._color.start()
+        self.addCleanup(self._color.stop)
+
+    def recorded_argv(self, h, **kw):
+        seen = []
+        with mock.patch.object(hm, "lane_caveat",
+                               lambda hh, argv: seen.append(list(argv)) or "a caveat",
+                               create=True):
+            hm.sheet_body(self.cat, h, spec(h["id"], name="w", **kw), self.root, cols=80)
+        self.assertTrue(seen, "lane_caveat was not consulted")
+        return seen[0]
+
+    def test_plain_launch(self):
+        argv = self.recorded_argv({"id": "w", "kind": "pi", "models": []}, lane="green")
+        self.assertEqual(argv, ["pi", "--tools", "read"])
+
+    def test_behind_a_nono_wall(self):
+        import shutil
+        real_which = shutil.which
+        which = mock.patch.object(hm.shutil, "which",
+                                  lambda name: "/x/nono" if name == "nono" else real_which(name))
+        h = {"id": "w", "kind": "pi", "unix_user": ME, "nono_profile": "/x.json", "models": []}
+        with which, mock.patch.object(hm, "_wall_file_problem", return_value=""):
+            argv = self.recorded_argv(h, lane="green")
+        self.assertEqual(argv, ["pi", "--tools", "read"])
+
+    def test_behind_an_account_drop(self):
+        import shutil
+        real_which = shutil.which
+        which = mock.patch.object(
+            hm.shutil, "which",
+            lambda name: {"nono": "/x/nono", "agent-run": "/x/agent-run"}.get(name, real_which(name)))
+        h = {"id": "w", "kind": "pi", "unix_user": EXISTING_OTHER,
+             "nono_profile": "/x.json", "models": []}
+        with which, mock.patch.object(hm, "_wall_file_problem", return_value=""):
+            argv = self.recorded_argv(h, lane="green")
+        self.assertEqual(argv, ["pi", "--tools", "read"])
+
 
 class RunsAs(unittest.TestCase):
     def setUp(self):
@@ -143,8 +317,16 @@ class RunsAs(unittest.TestCase):
         return {"id": "w", "kind": "pi", **kw}
 
     def test_real_drop_is_os(self):
-        self.assertEqual(cls(self.cat, self.h(unix_user=OTHER_UID, nono_profile="/x.json"),
+        self.assertEqual(cls(self.cat, self.h(unix_user=EXISTING_OTHER, nono_profile="/x.json"),
                              "runs_as", spec("w"), self.root), "os")
+
+    def test_unknown_account_is_requested(self):
+        # An account this host cannot name is unverifiable: claim less, and the
+        # launch itself still refuses (unix_confine exits "not on this host").
+        for kw in ({"unix_user": OTHER_UID, "nono_profile": "/x.json"}, {"unix_user": OTHER_UID}):
+            with self.subTest(**kw):
+                self.assertEqual(cls(self.cat, self.h(**kw), "runs_as", spec("w"), self.root),
+                                 "requested")
 
     def test_nono_on_own_account_is_os(self):
         h = self.h(unix_user=ME, nono_profile="/x.json")
@@ -154,13 +336,14 @@ class RunsAs(unittest.TestCase):
         h = self.h(unix_user=ME)
         self.assertEqual(cls(self.cat, h, "runs_as", spec("w"), self.root), "")
 
-    def test_door_classes_as_own_code_not_os(self):
+    def test_door_is_requested_not_os(self):
+        # The command raises its own sandbox; cowbell does not verify it.
         h = self.h(unix_user=OTHER_UID, wall="door")
-        self.assertEqual(cls(self.cat, h, "runs_as", spec("w"), self.root), "agent")
+        self.assertEqual(cls(self.cat, h, "runs_as", spec("w"), self.root), "requested")
 
     def test_place_and_defaults_levels(self):
         cat = {**self.cat,
-               "places": {"lab": {"cwd": self.root, "unix_user": OTHER_UID, "nono_profile": "/x"}},
+               "places": {"lab": {"cwd": self.root, "unix_user": EXISTING_OTHER, "nono_profile": "/x"}},
                "defaults": {**self.cat.get("defaults", {}), "unix_user": ME, "nono_profile": "/x"}}
         h = self.h()
         self.assertEqual(cls(cat, h, "runs_as", spec("w"), self.root), "os")  # place level
@@ -242,14 +425,29 @@ class SheetTags(unittest.TestCase):
         self.assertIn("     permissions    green · requested", body)
 
     def test_runs_as_tags(self):
+        h = {"id": "w", "kind": "pi", "unix_user": EXISTING_OTHER, "nono_profile": "/x"}
+        body, _, _, _ = hm.sheet_body(self.cat, h, spec("w", name="w", lane="green"),
+                                      self.root, cols=80)
+        self.assertIn(f"     runs as        {EXISTING_OTHER} · os", body)
+        # An account that does not exist here is only requested, never os.
         h = {"id": "w", "kind": "pi", "unix_user": OTHER_UID, "nono_profile": "/x"}
         body, _, _, _ = hm.sheet_body(self.cat, h, spec("w", name="w", lane="green"),
                                       self.root, cols=80)
-        self.assertIn(f"     runs as        {OTHER_UID} · os", body)
+        self.assertIn(f"     runs as        {OTHER_UID} · requested", body)
+        # A door keeps its own wording, plus "not verified" when it fits.
         h["wall"], h["nono_profile"] = "door", None
         body, _, _, _ = hm.sheet_body(self.cat, h, spec("w", name="w", lane="green"),
                                       self.root, cols=80)
+        self.assertIn(f"     runs as        {OTHER_UID} · door (own sandbox, not verified)", body)
+        body, _, _, _ = hm.sheet_body(self.cat, h, spec("w", name="w", lane="green"),
+                                      self.root, cols=56)
         self.assertIn(f"     runs as        {OTHER_UID} · door (own sandbox)", body)
+        self.assertNotIn("not verified", "\n".join(body))
+        # A short enough account name lets the longer tag fit inside 56 columns.
+        h["unix_user"] = "g"
+        body, _, _, _ = hm.sheet_body(self.cat, h, spec("w", name="w", lane="green"),
+                                      self.root, cols=56)
+        self.assertIn("     runs as        g · door (own sandbox, not verified)", body)
 
 
 class DryRun(unittest.TestCase):
@@ -317,15 +515,80 @@ class DryRun(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 hm.cmd_new(self.ctx, self.cat, "claude", lane="green", dry_run=True)
         self.assertIn("refused", str(cm.exception))
-        # a missing wall prints the refusal in the command area and exits 0
+        # a missing wall prints the refusal in the command area, then exits 1
         h = {"id": "w", "kind": "pi", "unix_user": EXISTING_OTHER, "trust_tool": "w", "models": []}
         cat = {**self.cat, "harness": self.cat["harness"] + [h]}
         with pi, sf, ta, launch as lch, rr, ea:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                hm.cmd_new(self.ctx, cat, "w", lane="green", dry_run=True)
-        self.assertIn("refused", buf.getvalue())
+                with self.assertRaises(SystemExit) as cm:
+                    hm.cmd_new(self.ctx, cat, "w", lane="green", dry_run=True)
+        self.assertIn("refused", buf.getvalue())      # the sheet still printed
+        self.assertIn("refused", str(cm.exception))   # the SystemExit carries the reason to stderr
         lch.assert_not_called()
+
+    def test_dry_run_not_installed_prints_sheet_then_exits(self):
+        # `new codex --dry-run` on a machine without codex: the sheet, then
+        # the reason on the way out, exit nonzero — not a bare "not installed".
+        sf, ta = (mock.patch.object(hm, "seat_file", return_value=None),
+                  mock.patch.object(hm, "trust_available", return_value=False))
+        with mock.patch.object(hm, "installed", return_value=False), sf, ta, \
+                mock.patch.object(hm, "launch") as lch, \
+                mock.patch.object(hm, "run_requires") as req, \
+                mock.patch.object(hm, "ensure_accepted") as acc:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as cm:
+                    hm.cmd_new(self.ctx, self.cat, "claude", lane="green", dry_run=True)
+        out = buf.getvalue()
+        self.assertIn("permissions    green · agent", out)
+        self.assertIn("$ claude", out)
+        self.assertIn("not installed", str(cm.exception))
+        lch.assert_not_called()
+        req.assert_not_called()
+        acc.assert_not_called()
+
+    def test_dry_run_refused_profile_prints_sheet_then_exits(self):
+        h = {"id": "w", "kind": "pi", "unix_user": EXISTING_OTHER,
+             "nono_profile": "not-absolute.json", "trust_tool": "w", "models": []}
+        cat = {**self.cat, "harness": self.cat["harness"] + [h]}
+        pi, sf, ta, launch, rr, ea = self._patches()
+        with pi, sf, ta, launch as lch, rr, ea:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as cm:
+                    hm.cmd_new(self.ctx, cat, "w", lane="green", dry_run=True)
+        self.assertIn("permissions    green · agent", buf.getvalue())
+        self.assertIn("refused", str(cm.exception))
+        lch.assert_not_called()
+
+    def test_dry_run_seeds_like_any_command(self):
+        # A dry run loads the catalog like every command: on a fresh machine
+        # that seeds the config copy, and the next load splices seed ids and
+        # leaves the seed-fill marker. `cowbell catalog` writes the same files.
+        def run(argv, tmp):
+            env = {"COWBELL_CONFIG_DIR": str(tmp / "cfg"), "COWBELL_STATE_DIR": str(tmp / "state")}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(hm, "choose_host", return_value=self.ctx), \
+                    mock.patch.object(hm, "installed", return_value=True), \
+                    mock.patch.object(hm, "seat_file", return_value=None), \
+                    mock.patch.object(hm, "trust_available", return_value=False), \
+                    mock.patch.object(hm, "launch") as lch, \
+                    mock.patch.object(hm, "run_requires"), \
+                    mock.patch.object(hm, "ensure_accepted"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(hm.main(argv), 0)
+            lch.assert_not_called()
+            return sorted(str(p.relative_to(tmp)) for p in tmp.rglob("*") if p.is_file())
+
+        dry, cat = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        self.assertEqual(run(["new", "claude", "--dry-run"], dry), run(["catalog"], cat))
+        self.assertTrue((dry / "cfg" / "harnesses.toml").is_file())
+        self.assertTrue((cat / "cfg" / "harnesses.toml").is_file())
+        # second run: the seed ids already copied are marked considered
+        self.assertEqual(run(["new", "claude", "--dry-run"], dry), run(["catalog"], cat))
+        self.assertTrue((dry / "state" / "seed-fill.json").is_file())
+        self.assertTrue((cat / "state" / "seed-fill.json").is_file())
 
 
 if __name__ == "__main__":
