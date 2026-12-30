@@ -15,9 +15,16 @@ cowbell — pick an agent for this directory: running here, resume, or start new
   cowbell adopt [name] [--pane ID]  put a live sitting cowbell did not start on the roster
   cowbell list [--all]          roster rows (default: this directory)
   cowbell catalog               every harness: kind, egress, installed, trust badge
+  cowbell accept [id ...]       run each row's `check` now and record it. Launch does this itself
+                                when a row's last pass is over 7 days old, after its `requires`
   cowbell reconcile [--dry-run] rewrite a pane border from the sitting and the agent Herdr detects
   cowbell identity stamp        publish $glyph for every live herdr agent pane (detector kind)
   cowbell identity sync         restamp or clear one pane from a herdr occupancy event
+  cowbell font [install]        is the icon font here; install fetches the pinned
+                                lobe-icons.ttf (sha256 checked). Without it, kinds show
+                                as letters (C claude, G grok, X codex …). COWBELL_GLYPHS=lobe|text forces it
+  COWBELL_DEBUG=1 or --debug    append a timed trace to debug.log in the state dir
+                                (override the file with COWBELL_DEBUG_LOG). Off unless set.
 
 A person running cowbell gets the session in this terminal, including inside herdr
 (`COWBELL_CALLER=person` forces that). An agent caller inside a herdr pane opens a new tab
@@ -28,5 +35,5 @@ processes found by working directory.
 
 The herdr plugin (herdr-cowbell) adds prefix+c, stop and import-seats on top of this.
 
-Stdlib only; python >= 3.11 (tomllib). fzf is optional.
+Stdlib only; python >= 3.11 (tomllib). The picker is raw termios/ANSI.
 
