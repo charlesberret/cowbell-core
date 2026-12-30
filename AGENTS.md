@@ -23,7 +23,7 @@ user-facing picture.
 | `cowbell.py` | The whole program, organized into `# --- <name>` sections (catalog, roster, registry, launch, hosts, herdr adapter, tui, main) (verified: `grep -n "^# ---" cowbell.py`). |
 | `harnesses.toml` | Seed catalog: the `[[harness]]` rows copied to the user config dir on first run, plus `[lanes.*]` permission presets and inline docs for every key (verified: `harnesses.toml` seed rows and comments; `cowbell.py` `catalog_path()`, `seed_path()`). |
 | `bin/cowbell` | Shell launcher: follows symlinks, picks a Python ≥ 3.11, execs `cowbell.py` (verified: `bin/cowbell`). |
-| `tests/` | `test_cowbell.py` (main unittest suite), `test_pty.py` (real-PTY menu/picker tests), `test_packaging.py` (PyPI surface), `test_errors_catalog.py` (error message catalog coverage), `test_seed_catalog.py` (seed catalog parse/check/argv tests), `test_enforcement.py` (limit classes, sheet tags, `enforce` overrides, `new --dry-run`), `test_overclaim.py` (sheet-vs-command regression tests), `test_capabilities_doc.py` (docs/capabilities.md agrees with the seed), `test_lane_caveat.py` (codex argv caveat), `test_rc_breaker.py` (config-file breaker rows), `test_rc_redact.py` (log redaction) (verified: `ls tests/`). |
+| `tests/` | `test_cowbell.py` (main unittest suite), `test_pty.py` (real-PTY menu/picker tests), `test_packaging.py` (PyPI surface), `test_errors_catalog.py` (error message catalog coverage), `test_seed_catalog.py` (seed catalog parse/check/argv tests), `test_enforcement.py` (limit classes, sheet tags, `enforce` overrides, `new --dry-run`), `test_overclaim.py` (sheet-vs-command regression tests), `test_capabilities_doc.py` (docs/capabilities.md agrees with the seed), `test_lane_caveat.py` (codex argv caveat), `test_resume_boundary.py` (account and wall on resume), `test_runs_as_rows.py` (accounts on New Session rows), `test_rc_breaker.py` (config-file breaker rows), `test_rc_redact.py` (log redaction) (verified: `ls tests/`). |
 | `docs/` | `architecture.md` (module map, every line cited), `README.md` (doc index with verified/draft verdicts), `debug-trace.md` (startup trace runbook), `errors.md` (user-facing error catalog), `catalog-fields.md` (field reference table), decision records (verified: `ls docs/`). |
 | `README.md` | User documentation: install, picker keys, catalog/places reference, commands (verified: `README.md` headings). |
 | `CHANGELOG.md` | Release notes; Unreleased section is the running diff vs the last cut (verified: `CHANGELOG.md` headings — Unreleased, then 0.3.2 / 0.3.1 / 0.3.0 / 0.2.0). |
@@ -44,7 +44,7 @@ python3 -m unittest discover -s tests    # what CI runs (Python 3.11)
 python3 -m pytest tests/ -q              # also works; suite takes ~50 s
 ```
 
-(verified: `python3 -m unittest discover -s tests` → "Ran 570 tests", "OK";
+(verified: `python3 -m unittest discover -s tests` → "Ran 658 tests", "OK";
 `.github/workflows/test.yml:15` runs the same command; `pytest tests/ -q`
 passes — pytest 9.2.0, all unittest.TestCase so either runner works)
 
