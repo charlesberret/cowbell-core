@@ -2147,6 +2147,7 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
         }
 
     def new_row(a: dict) -> dict:
+        acct = a["uid"] if "uid" in a else (reg.get("resolved_uid") or "")
         return {
             "name": "",
             "harness": a.get("harness") or "",
@@ -2156,7 +2157,8 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
             "state": "new",
             "installed": bool(a.get("installed")),
             "trust": (a.get("trust") or {}).get("verdict") or "unknown",
-            "uid": a.get("uid") or reg.get("resolved_uid") or "",
+            "uid": acct,
+            "runs_as": acct,
         }
 
     return {
@@ -2208,11 +2210,14 @@ def render_registry(reg: dict, git_top: str | None = None, wider: int | None = N
         for a in reg["absent"]:
             mark = verdict_mark(a["trust"])
             miss = "" if a["installed"] else " (not installed)"
+            cell = _runs_as_text(a.get("uid") or "", bool(a.get("uid_from_place")))
+            who = f" {cell}" if cell else ""
             glyph = GLYPH.get(a["egress"], "?")
-            plain = f"{a['harness']} {glyph}{mark}{miss}"
+            plain = f"{a['harness']} {glyph}{mark}{miss}{who}"
             name = paint(a["harness"], FAINT if not a["installed"] or mark == "⊘" else SECONDARY)
             m = paint(mark, RED) if mark == "⊘" else verdict_cell(a["trust"])
-            bits.append((len(plain), f"{name} {paint(glyph, FAINT)}{m}{paint(miss, FAINT)}"))
+            bits.append((len(plain), f"{name} {paint(glyph, FAINT)}{m}{paint(miss, FAINT)}"
+                                     f"{paint(who, FAINT)}"))
         sep = paint(" · ", FAINT)
         width, row, lines = 2, [], []
         for w, b in bits:
@@ -2360,44 +2365,81 @@ def _paint_reach(plain: str) -> str:
     return paint(plain, FAINT)
 
 
+PLACE_ACCOUNT_NOTE = "account set by this place"
+
+
+def _runs_as(cat: dict, h: dict | None, pl: dict | None) -> tuple[str, bool]:
+    """(account, place_set) this harness would start under: the level that names
+    the account, resolved the way the launch resolves it, and whether the place
+    is the level that named it — the same harness outside any place would get a
+    different account (its own, else [defaults])."""
+    uid = _resolved_wall(cat, h, pl)[0]
+    return uid, bool(uid and pl is not None and _resolved_wall(cat, h, None)[0] != uid)
+
+
+def _runs_as_text(uid: str, place_set: bool) -> str:
+    """'runs as <account>' for a start row, plus the place note when the place
+    named it. "" when the sitting runs as the caller's account."""
+    uid = CONTROL_WIDE.sub("", uid or "")
+    if not uid:
+        return ""
+    return f"runs as {uid}" + (f" · {PLACE_ACCOUNT_NOTE}" if place_set else "")
+
+
+def _cut_who(who: str, room: int) -> str:
+    """Shrink the account cell to `room`: the place note goes first, then the
+    account itself, down to nothing — it never pushes a drawn row wide."""
+    if not who or room <= 0:
+        return ""
+    if len(who) <= room:
+        return who
+    base = who.split(f" · {PLACE_ACCOUNT_NOTE}", 1)[0]
+    if len(base) <= room:
+        return base
+    return _cut_to(base, room) if room > len("  runs as ") else ""
+
+
 def _fit_unproven_row(title: str, pad_to: int, warn: str, mark: str, prefix: int,
-                      width: int | None) -> tuple[str, str]:
-    """(title, warn) so a drawn row keeps `unproven` inside `width`.
+                      width: int | None, who: str = "") -> tuple[str, str, str]:
+    """(title, warn, who) so a drawn row keeps `unproven` and the account cell inside `width`.
 
     Width None, or under 43, leaves the row alone. Alignment padding goes first,
-    then the title, down to `…`. The warn shrinks only after that, and only if
-    the word still sticks out.
+    then the account cell, then the title, down to `…`. The warn shrinks only
+    after that, and only if the word still sticks out.
     """
     shown = f"{title:<{pad_to}}" if pad_to else title
-    if width is None or width < 43 or "unproven" not in mark:
-        return shown, warn
+    if width is None or width < 43:
+        return shown, warn, who
 
-    def length(t: str, w: str) -> int:
-        return prefix + len(t) + len(w) + len(mark)
+    def length(t: str, w: str, a: str) -> int:
+        return prefix + len(t) + len(w) + len(mark) + len(a)
 
-    if length(shown, warn) <= width:
-        return shown, warn
-    if length(title, warn) <= width:
-        return title, warn
-    spare = width - prefix - len(mark) - len(warn)
+    if length(shown, warn, who) <= width:
+        return shown, warn, who
+    if length(title, warn, who) <= width:
+        return title, warn, who
+    who = _cut_who(who, width - prefix - len(title) - len(mark) - len(warn))
+    spare = width - prefix - len(mark) - len(warn) - len(who)
     fitted = _cut_to(title, max(1, spare)) if title else ""
-    if length(fitted, warn) <= width:
-        return fitted, warn
-    warn_room = width - prefix - len(mark) - len(fitted)
+    if length(fitted, warn, who) <= width:
+        return fitted, warn, who
+    warn_room = width - prefix - len(mark) - len(fitted) - len(who)
     if warn_room < 0 and fitted == "…":
         fitted = ""
-        warn_room = width - prefix - len(mark)
-    return fitted, _cut_to(warn, max(0, warn_room))
+        warn_room = width - prefix - len(mark) - len(who)
+    return fitted, _cut_to(warn, max(0, warn_room)), who
 
 
 def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | None = None,
                    ws_labels: dict[str, str] | None = None, expanded: set[str] | None = None,
-                   lines: int | None = None, width: int | None = None) -> list[dict]:
+                   lines: int | None = None, width: int | None = None,
+                   cat: dict | None = None, place: dict | None = None) -> list[dict]:
     """Popup rows: active census, resume, start new. Only Resume and New Session are a menu.
 
     `width` is the picker width. None does not shorten. A New Session row whose
-    `unproven` would fall past that width loses title first (then the trust warn).
-    Width under 43 is left as drawn.
+    `unproven` would fall past that width loses its account cell first, then the
+    title (then the trust warn). Width under 43 is left as drawn. `cat` and
+    `place` resolve the account each New Session row would run as.
     """
     expanded = expanded or set()
     ws_labels = ws_labels or {}
@@ -2437,13 +2479,18 @@ def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | N
         mark_plain = "" if accepted(a, accepts=accepts) else "  unproven"
         g = glyph_for(a.get("kind") or hid)
         id_cell = f"{hid:<22}"
-        title, warn_plain = _fit_unproven_row(
+        who = ""
+        if cat is not None:
+            cell = _runs_as_text(*_runs_as(cat, harness_by_id(cat, hid), place))
+            who = f"  {cell}" if cell else ""
+        title, warn_plain, who = _fit_unproven_row(
             a.get("title") or "", title_w if over else 0, warn_plain, mark_plain,
-            _start_prefix(id_cell, g), width)
+            _start_prefix(id_cell, g), width, who)
         warn = _paint_reach(warn_plain)
         mark = f"  {paint('unproven', FAINT)}" if mark_plain else ""
         start.append({"action": "raise", "target": a, "key": f"raise:{hid}",
-                      "line": f"{paint(id_cell, INK, bold=True)} {g}  {paint(title, MUTED)}{warn}{mark}"})
+                      "line": f"{paint(id_cell, INK, bold=True)} {g}  {paint(title, MUTED)}{warn}{mark}"
+                              f"{paint(who, FAINT)}"})
     out = []
     for section, rows in (("running", live), ("resume", resume), ("start", start)):
         folded = (_with_more(rows, section, expanded, start_limit) if section == "start"
@@ -4077,9 +4124,11 @@ def cmd_registry(ctx: Ctx, cat: dict, root: str | None = None, as_json: bool = F
     agents, panes = ctx.live.agents(), ctx.live.panes()
     reg = build_registry(cat, root, agents, panes, rows, subject=trust_subject(root),
                          tab_label=tab_labels(ctx.live.snapshot()), history=launch_history(cat, root))
-    reg["resolved_uid"] = uid  # the uid a `new` row would launch as ("" = no drop)
-    for a in reg.get("absent") or []:
-        a["uid"] = uid
+    reg["resolved_uid"] = uid  # the folder-level uid: what a `new` row without its own account launches as ("" = no drop)
+    for a in reg.get("startable") or []:
+        acct, place_set = _runs_as(cat, harness_by_id(cat, a["harness"]), place)
+        a["uid"] = CONTROL_WIDE.sub("", acct)
+        a["uid_from_place"] = place_set
     if place:
         reg["place_note"] = place["name"] + (" · from ~" if remapped and root == place["cwd"] else "")
     if as_json:
@@ -6819,6 +6868,7 @@ def edit_sitting(ctx: Ctx, cat: dict, hid: str, root: str) -> bool:
 def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
     """New with options: pick an agent, then its launch sheet, then optional save-as."""
     hs = [h for h in cat.get("harness", []) if h.get("id")]  # a row with no id is named by catalog --check, never launchable
+    place = place_for(cat, root)
     with ThreadPoolExecutor(max_workers=8) as pool:
         verdicts = dict(zip([h["id"] for h in hs], pool.map(lambda h: trust_match(h["trust_tool"], root), hs)))
     note = {"blocked": paint("  ⊘ blocked here", RED), "overprivilege": paint("  ! more reach than needed", FAINT)}
@@ -6826,8 +6876,10 @@ def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
     for h in hs:
         ok = installed(h)
         hid, desc = f"{h['id']:<22}", h.get("title", "") if ok else "not installed"
+        cell = _runs_as_text(*_runs_as(cat, h, place))
         rows.append(f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
-                    f"{note.get(verdicts[h['id']]['verdict'], '')}")
+                    f"{note.get(verdicts[h['id']]['verdict'], '')}"
+                    f"{paint('  ' + cell, FAINT) if cell else ''}")
     intro = f"{paint('new tab in' if ctx.mode != 'here' else 'in this terminal ·', FAINT)} {paint(tilde(root), TEAL)}"
     if not tui_ok():
         print(f"\n  {intro}")
@@ -7040,7 +7092,7 @@ def picker(ctx: Ctx, cat: dict) -> int:
             term = shutil.get_terminal_size((84, 24))
             width = min(term.columns, 100)
             choices = picker_choices(reg, rows, ctx.workspace_id, ws_labels, expanded,
-                                     lines=term.lines, width=width)
+                                     lines=term.lines, width=width, cat=cat, place=place)
             text = render_picker(reg, choices, top, wider, width=width)
             can_widen = bool(top and wider is not None and wider > len(reg["live"]))
             if tui:

@@ -81,6 +81,10 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
 - `cmd_registry` renders the same partition as the long-form `status` listing,
   or `--json` (verified: `cowbell.py` `cmd_registry()`, `registry_json()`,
   `render_registry()`).
+- `status --json` `new` rows carry `runs_as`: the unix account that start would
+  run under, resolved per harness (`""` = the caller's own); the registry's
+  `resolved_uid` stays the folder-level value from the place or `[defaults]`
+  (verified: `cowbell.py` `registry_json()` `new_row()`, `cmd_registry()`).
 
 ## The picker
 
@@ -93,6 +97,10 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   `Resume` (cold rows that can resume), `New Session` (installed, allowed
   harnesses ranked by use here via `rank_harnesses`) (verified: `cowbell.py`
   `picker_choices()`, `build_registry()`; `README.md` "Where agents open").
+- A New Session row — and the `n` chooser — shows `runs as <account>` when the
+  harness, the place, or `[defaults]` sets `unix_user`, plus `account set by
+  this place` when the place is the level that named it (verified: `cowbell.py`
+  `picker_choices()`, `wizard()`, `_runs_as()`).
 - Input is mouse-first: `menu()`/`parse_input()` handle clicks, arrows, digits
   and hotkeys (`PICKER_HOTKEYS = "nwgae+ph-ro"`); the plain fallback prints the
   same list and reads a typed key (verified: `cowbell.py` `menu()`,
