@@ -4423,7 +4423,7 @@ def gate(cat_h: dict, root: str, interactive: bool, assume_yes: bool) -> dict:
 def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="", name="", no_seat=False,
             assume_yes=False, root: str | None = None, extra: list[str] | None = None, focus: bool = True,
             place: str = "", spawn=None, pen: bool = False, split: bool = False, effort: str = "",
-            dirs: list[str] | None = None) -> None:
+            dirs: list[str] | None = None, dry_run: bool = False) -> None:
     if place:
         pl = places(cat).get(place)
         if not pl:
@@ -4459,6 +4459,17 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     seat = None if (no_seat or not prompt_flag(h)) else seat_file(root)
     gate(h, root, interactive=False, assume_yes=assume_yes)
     base = slug(name or h["id"])
+    if dry_run:
+        # Preview only: the sheet and its command, no roster read, no requires
+        # or check, nothing started. Refusals above (place rules, a missing
+        # wall, trust) still refuse; a confine refusal shows in the command.
+        spec = LaunchSpec(harness=h["id"], name=base, model=model, effort=effort, lane=lane,
+                          allow=allow, deny=deny, seat=str(seat) if seat else "",
+                          extra=list(extra or []), dirs=list(dirs))
+        cols = min(shutil.get_terminal_size((80, 24))[0], 80)
+        body, _rows, _keys, cmd_lines = sheet_body(cat, h, spec, root, ctx.mode, cols)
+        print("\n".join([""] + body + [""] + cmd_lines))
+        return
     nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
     pane = launch(cat, h, nm, root, ctx, model, lane, allow, deny, seat, extra=extra, focus=focus, spawn=spawn,
                   pen=pen, split=split, name_source="pinned" if name else "", effort=effort, dirs=dirs or None)
@@ -4594,6 +4605,25 @@ def cmd_catalog_check(cat: dict) -> int:
         rq = h.get("requires")
         if rq is not None and not (isinstance(rq, list) and all(is_argv(a) for a in rq)):
             problems.append(f"harness {hid}: requires must be a list of argvs (lists of strings)")
+        enf = h.get("enforce")
+        if enf is not None:
+            if not isinstance(enf, dict):
+                warns.append(f"harness {hid}: enforce must be a table of row names to classes")
+            else:
+                probe = LaunchSpec(harness=hid, lane=harness_lane(h, cat),
+                                   allow=h.get("tools_allow") or "x", deny=h.get("tools_deny") or "x",
+                                   dirs=["."])
+                for ek, ev in enf.items():
+                    if ek not in LIMIT_ROWS:
+                        warns.append(f"harness {hid}: enforce.{ek} is not a limit row")
+                    elif not isinstance(ev, str) or ev not in ENFORCE_CLASSES:
+                        warns.append(f"harness {hid}: enforce.{ek} {ev!r} is not a class "
+                                     "(os, agent or requested)")
+                    else:
+                        natural = _natural_class(cat, h, ek, probe, None)
+                        if _CLASS_RANK[ev] > _CLASS_RANK[natural]:
+                            warns.append(f"harness {hid}: enforce.{ek} {ev!r} raises "
+                                         f"{natural or 'no limit'} — overrides may only lower")
         if not installed(h):
             unchecked.append(hid)
             continue
@@ -6115,6 +6145,154 @@ def spec_command(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "t
     return unix_confine(cat, root, cmd, h=h)
 
 
+# Limit-enforcement classes: who actually holds a limit the sheet shows.
+#   os        — the kernel holds it: a real drop to another unix account, a nono
+#               wall, codex --sandbox read-only/workspace-write.
+#   agent     — only the launched program's own code honours it: claude and grok
+#               permission modes, tool allow/deny flags, pi --tools, omp
+#               --approval-mode, --add-dir, a door's own sandbox.
+#   requested — merely asked for: the agent has no flag for it, or a wrapper
+#               script may ignore the appended argv.
+#   ""        — the row sets no limit; a bypass lane shows "no limit" wording,
+#               never a class that sounds protective.
+# Unknown kinds and hand-edited argv fall to the weaker class, never up to os.
+ENFORCE_CLASSES = ("requested", "agent", "os")
+_CLASS_RANK = {"": 0, "requested": 1, "agent": 2, "os": 3}
+LIMIT_ROWS = ("lane", "allow", "deny", "dirs", "runs_as")
+
+# Lane argv words meaning "no prompts, no wall".
+_BYPASS_WORDS = {
+    "--always-approve", "--auto-approve", "--accept-all", "--yolo",
+    "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
+    "yolo", "bypassPermissions", "danger-full-access",
+}
+
+
+def _argv_is_bypass(argv: list) -> bool:
+    return any("bypass" in (a := str(x).lower()) or a in _BYPASS_WORDS for x in argv)
+
+
+def _codex_lane_class(argv: list) -> str:
+    """Class a codex lane by the argv it emits, not the lane name: only
+    --sandbox read-only/workspace-write is a kernel wall. Any other flag is
+    codex's own code, and a hand edit falls to the weaker class, never up to os."""
+    mode, i = "", 0
+    while i < len(argv):
+        a = str(argv[i])
+        if a in ("--sandbox", "-s") and i + 1 < len(argv):
+            mode, i = str(argv[i + 1]), i + 2
+            continue
+        if a.startswith(("--sandbox=", "-s=")):
+            mode = a.split("=", 1)[1]
+        i += 1
+    if mode in ("read-only", "workspace-write"):
+        return "os"
+    if mode == "danger-full-access":
+        return ""
+    return "agent"
+
+
+def _lane_argv(cat: dict, h: dict, lane: str) -> list:
+    """The argv the lane actually emits — nothing when the kind has no table for
+    it, or when a wrapper script would not get it appended."""
+    lane_map = (cat.get("lanes") or {}).get(h.get("kind") or "", {})
+    if not isinstance(lane_map, dict) or lane not in lane_map:
+        return []
+    if is_wrapper(h) and lane != (h.get("lane") or ""):
+        return []
+    return list(lane_map[lane] or [])
+
+
+def _lane_class(cat: dict, h: dict, lane: str) -> str:
+    if not lane:
+        return ""
+    if is_wrapper(h):
+        return "requested"
+    argv = _lane_argv(cat, h, lane)
+    if not argv:
+        return "" if lane == "red" else "requested"
+    if _argv_is_bypass(argv):
+        return ""
+    if h.get("kind") == "codex":
+        return _codex_lane_class(argv)
+    if lane == "red":
+        return ""
+    return "agent"
+
+
+def _resolved_wall(cat: dict, h: dict, pl: dict | None) -> tuple[str, str, bool]:
+    """(unix_user, nono_profile, door) for the launch, level by level as
+    unix_confine resolves them: the level that names the account names the wall."""
+    hh = h or {}
+    for level in (hh, pl or {}, cat.get("defaults") or {}):
+        uid = str(level.get("unix_user") or "").strip()
+        if uid:
+            return (uid, str(level.get("nono_profile") or "").strip(),
+                    level is hh and str(level.get("wall") or "").strip() == "door")
+    return "", "", False
+
+
+def _runs_as_class(cat: dict, h: dict, pl: dict | None) -> str:
+    """os when the account boundary is kernel-held — a real drop to another uid,
+    or a nono wall. A door classes like own-code enforcement: the command raises
+    its own sandbox and cowbell does not verify it; the sheet labels it door,
+    not plain os."""
+    uid, prof, door = _resolved_wall(cat, h, pl)
+    if not uid:
+        return ""
+    if door:
+        return "agent"
+    try:
+        import pwd
+        drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
+    except (ImportError, KeyError):
+        drop = True  # an account we cannot resolve refuses at launch; the ask was still a drop
+    return "os" if (drop or prof) else ""
+
+
+def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, pl: dict | None) -> str:
+    """The class a row's own settings earn, before any `enforce` override."""
+    if key == "lane":
+        return _lane_class(cat, h, spec.lane or "")
+    if key in ("allow", "deny"):
+        val = spec.allow if key == "allow" else spec.deny
+        if not val:
+            return ""
+        return "requested" if is_wrapper(h) or not h.get(f"tools_{key}_flag") else "agent"
+    if key == "dirs":
+        if not spec.dirs:
+            return ""
+        return "requested" if is_wrapper(h) or not h.get("add_dir_flag") else "agent"
+    if key == "runs_as":
+        return _runs_as_class(cat, h, pl)
+    return ""
+
+
+def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
+    """Who holds the limit a sheet row sets: "os", "agent", "requested", or ""
+    when the row sets no limit. A row's `enforce` table may override — but only
+    downward: a config file must not be able to claim protection."""
+    cls = _natural_class(cat, h, key, spec, place_for(cat, root))
+    ov = h.get("enforce")
+    if isinstance(ov, dict):
+        want = ov.get(key)
+        if isinstance(want, str) and want in ENFORCE_CLASSES and _CLASS_RANK[want] < _CLASS_RANK[cls]:
+            cls = want
+    return cls
+
+
+def _limit_tag(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
+    """The suffix a limit row carries in the sheet: the class word, "no limit"
+    for a lane the row asks to bypass, or "door (own sandbox)" for a command
+    that raises its own wall — never a tag that sounds protective."""
+    if key == "runs_as" and _resolved_wall(cat, h, place_for(cat, root))[2]:
+        return "door (own sandbox)"
+    cls = limit_enforcement(cat, h, key, spec, root)
+    if not cls:
+        return "no limit" if key == "lane" and (spec.lane or "") else ""
+    return cls
+
+
 def sheet_fields(cat: dict, h: dict, spec: LaunchSpec, root: str,
                  base: LaunchSpec | None = None) -> list[tuple[str, str, str, bool]]:
     """(key, label, shown value, changed from the baseline), in sheet order.
@@ -6174,16 +6352,29 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
     for k, label, shown, changed in sheet_fields(cat, h, spec, root, base):
         rows.append(len(body))
         keys.append(k)
-        shown = _middle_cut(shown, max(12, cols - 24))
-        body.append(f"     {paint(f'{label:<14}', SECONDARY)} {_sheet_value(k, shown, changed)}")
-    uid = (h.get("unix_user") or (place_for(cat, root) or {}).get("unix_user") or "")
+        tag = _limit_tag(cat, h, k, spec, root)
+        suffix = f" · {tag}" if tag else ""
+        shown = _middle_cut(shown, max(12, cols - 24 - len(suffix)))
+        body.append(f"     {paint(f'{label:<14}', SECONDARY)} {_sheet_value(k, shown, changed)}"
+                    f"{paint(suffix, FAINT)}")
+    uid = (h.get("unix_user") or (place_for(cat, root) or {}).get("unix_user")
+           or (cat.get("defaults") or {}).get("unix_user") or "")
     runs_as = f"{'runs as':<14}"
+    tag = _limit_tag(cat, h, "runs_as", spec, root)
+    suffix = f" · {tag}" if tag else ""
     body.append(f"     {paint(runs_as, SECONDARY)} "
-                f"{paint(uid, GOLD) if uid else paint(os.environ.get('USER') or 'you', FAINT)}")
+                f"{paint(uid, GOLD) if uid else paint(os.environ.get('USER') or 'you', FAINT)}"
+                f"{paint(suffix, FAINT)}")
     try:
-        words = [w if w == "<new id>" else shell_join([w]) for w in spec_command(cat, h, spec, root, mode)]
+        argv_run = spec_command(cat, h, spec, root, mode)
+        words = [w if w == "<new id>" else shell_join([w]) for w in argv_run]
         chunks = _wrap_words(words, max(20, cols - 6))
         cmd = [f"  {paint('$', FAINT)} {paint(chunks[0], MUTED)}"] + [f"    {paint(c, MUTED)}" for c in chunks[1:]]
+        caveat = globals().get("lane_caveat")
+        if caveat:
+            note = str(caveat(h, argv_run) or "").strip()
+            if note:
+                cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(note, max(12, cols - 6)), FAINT)}")
     except SystemExit as e:
         cmd = [f"  {paint(str(e), RED)}"]
     return body, rows, keys, cmd
@@ -6857,7 +7048,7 @@ def choose_host(herdr_up: bool, env=None) -> Ctx:
 
 NEW_OPTS = frozenset({
     "harness", "model", "effort", "add-dir", "lane", "allow", "deny", "name", "place", "root",
-    "spawn", "pen", "split", "no-seat", "no-focus", "yes", "y", "help", "h",
+    "spawn", "pen", "split", "no-seat", "no-focus", "yes", "y", "dry-run", "help", "h",
 })
 
 
@@ -6878,6 +7069,7 @@ def new_usage(file=None) -> None:
     print("  --split         Split a pane instead of opening a new tab", file=file)
     print("  --no-seat       Do not attach a seat file", file=file)
     print("  --no-focus      Do not focus the new pane", file=file)
+    print("  --dry-run       Print the launch sheet and the exact command; start nothing", file=file)
     print("  -y, --yes       Accepted and unused; this path has no prompt", file=file)
     print("  -h, --help      Print this usage and exit", file=file)
     print("Tokens after -- are passed to the harness. Any other flag exits 2.", file=file)
@@ -6949,7 +7141,8 @@ def main(argv: list[str]) -> int:
                 extra=extra_pos + passthrough, focus=not opts.get("no-focus"),
                 place=opts.get("place", ""), spawn=bool(opts.get("spawn")), pen=bool(opts.get("pen")),
                 split=bool(opts.get("split")), effort=opts.get("effort", ""),
-                dirs=[d for d in (opts.get("add-dir") or "").split(",") if d])
+                dirs=[d for d in (opts.get("add-dir") or "").split(",") if d],
+                dry_run=bool(opts.get("dry-run")))
         return 0
     opts, pos = parse_flags(rest)
     if cmd == "adopt" and (opts.get("help") or opts.get("h") or (pos and pos[0] in ("-h", "--help"))):
