@@ -11,6 +11,7 @@
                                 --spawn: start and return (assemblies raise N times). default: exec here
                                 --pen: a person asks for the place's own herdr pen (a new machine-list line)
                                 --split: a pane split instead of a new tab. `cowbell new -h` prints new's usage
+                                --dry-run: print the launch sheet and the exact command; start nothing
   cowbell enter <name>          focus if live, else resume
   cowbell rename <name-or-id> <new>  pin a session name; refresh will not replace it
   cowbell adopt [name] [--pane ID]  put a live sitting cowbell did not start on the roster
@@ -4476,15 +4477,25 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     seat = None if (no_seat or not prompt_flag(h)) else seat_file(root)
     base = slug(name or h["id"])
     if dry_run:
-        # Preview only: the sheet and its command; the roster stays unread and
-        # nothing starts. What a real launch would refuse is still refused —
-        # after whatever of the sheet prints, with the reason on the way out.
-        spec = LaunchSpec(harness=h["id"], name=base, model=model, effort=effort, lane=lane,
+        # Preview only: the sheet and its command; nothing starts. The name is
+        # the one the launch would take, and the roster reads a real launch
+        # makes happen first — all read-only — so a roster it could not record
+        # under, or a folder it cannot start in, is refused before the sheet.
+        # What the launch would refuse later is still refused after the sheet
+        # prints, with the reason on the way out.
+        nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
+        check_writable(roster_schema(), str(roster_path()))
+        if not os.path.isdir(root):
+            raise SystemExit(f"cowbell: {tilde(root)} is not a directory")
+        spec = LaunchSpec(harness=h["id"], name=nm, model=model, effort=effort, lane=lane,
                           allow=allow, deny=deny, seat=str(seat) if seat else "",
                           extra=list(extra or []), dirs=list(dirs))
         cols = min(shutil.get_terminal_size((80, 24))[0], 80)
         body, _rows, _keys, cmd_lines = sheet_body(cat, h, spec, root, ctx.mode, cols)
         print("\n".join([""] + body + [""] + cmd_lines))
+        skipped = [k for k in ("requires", "check") if h.get(k)]
+        if skipped:
+            print(f"not run in a dry run: {', '.join(skipped)}")
         if unavailable:
             raise SystemExit(f"cowbell: {unavailable}")
         gate(h, root, interactive=False, assume_yes=assume_yes)
@@ -4641,7 +4652,8 @@ def cmd_catalog_check(cat: dict) -> int:
                         warns.append(f"harness {hid}: enforce.{ek} {ev!r} is not a class "
                                      "(os, agent or requested)")
                     else:
-                        natural = _natural_class(cat, h, ek, probe, None)
+                        natural = (_catalog_runs_as_natural(cat, h) if ek == "runs_as"
+                                   else _natural_class(cat, h, ek, probe, ""))
                         if _CLASS_RANK[ev] > _CLASS_RANK[natural]:
                             warns.append(f"harness {hid}: enforce.{ek} {ev!r} raises "
                                          f"{natural or 'no limit'} — overrides may only lower")
@@ -6322,37 +6334,49 @@ _BYPASS_WORDS = {
 
 def _argv_is_bypass(argv: list) -> bool:
     """Any word in the agent-side argv that opens the gates: a known bypass flag
-    or value, anything spelling 'bypass', or one of those as a --flag=value."""
+    or value, any flag whose name spells 'bypass', or a known value in a --flag=value
+    pair (codex -c sandbox_mode=danger-full-access). A word that merely contains
+    'bypass' — a prompt word, --add-dir /src/bypass — is not one."""
     for x in argv:
         a = str(x).lower()
-        if "bypass" in a or a in _BYPASS_WORDS or a.rsplit("=", 1)[-1] in _BYPASS_WORDS:
+        if (a in _BYPASS_WORDS or ("=" in a and a.rsplit("=", 1)[-1] in _BYPASS_WORDS)
+                or (a.startswith("-") and "bypass" in a.split("=", 1)[0])):
             return True
     return False
 
 
-# The flag that carries a kind's permissions setting, and the values cowbell
-# knows are not a bypass; the agent takes the last occurrence. A comma list of
+# The flag that carries a kind's permissions setting, the values cowbell knows
+# are not a bypass, and whether the kind's parser is known to read the
+# --flag=value spelling. The agent takes the last occurrence. A comma list of
 # tool words for pi --tools only ever narrows the toolset, so a well-formed
 # list counts. A kind with no entry, a launch whose argv has none of these
 # flags, and a value not listed are all merely "requested".
+#
+# --flag=value counts only where its parsing is on record: grok is a clap app
+# (clap splits it; grok-build crates/codegen/xai-grok-shell cli.rs
+# #[arg(long = "permission-mode")]), while pi's parseArgs matches "--tools"/"-t"
+# literally and files "--tools=read" under unknownFlags (pi-mono
+# packages/coding-agent/src/cli/args.ts), and claude and omp document only the
+# separate form (code.claude.com cli-reference; oh-my-pi docs/cli-reference.md).
 _TOOLS_VALUE = re.compile(r"[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*")
 _PERMISSION_FLAG = {
-    "claude": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk"}),
-    "grok": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk", "auto"}),
-    "pi": ("--tools", _TOOLS_VALUE),
-    "omp": ("--approval-mode", {"always-ask", "write"}),
+    "claude": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk"}, False),
+    "grok": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk", "auto"}, True),
+    "pi": ("--tools", _TOOLS_VALUE, False),
+    "omp": ("--approval-mode", {"always-ask", "write"}, False),
 }
 
 
-def _last_flag_value(argv: list, flag: str) -> str | None:
+def _last_flag_value(argv: list, flag: str, eq: bool = True) -> str | None:
     """The value `flag` last takes in agent-side argv ("" when it trails with
-    none, None when absent). The --flag=value spelling counts too."""
+    none, None when absent). The --flag=value spelling counts only for a parser
+    known to read it (eq)."""
     found = None
     for i, x in enumerate(argv):
         a = str(x)
         if a == flag:
             found = str(argv[i + 1]) if i + 1 < len(argv) else ""
-        elif a.startswith(flag + "="):
+        elif eq and a.startswith(flag + "="):
             found = a.split("=", 1)[1]
     return found
 
@@ -6364,7 +6388,7 @@ def _permission_flag_class(kind: str, argv: list) -> str:
     entry = _PERMISSION_FLAG.get(kind)
     if not entry:
         return "requested"
-    value = _last_flag_value(argv, entry[0])
+    value = _last_flag_value(argv, entry[0], eq=entry[2])
     if value is None:
         return "requested"
     accepted = entry[1]
@@ -6380,6 +6404,14 @@ def _codex_lane_class(argv: list) -> str:
     return {"none": "", "sandboxed": "os"}.get(_codex_sandbox_state(argv), "requested")
 
 
+def _spec_is_bypass(cat: dict, h: dict, spec: LaunchSpec) -> bool:
+    """The argv this spec builds carries a known bypass word."""
+    try:
+        return _argv_is_bypass(spec_argv(cat, h, spec))
+    except SystemExit:
+        return False  # extra dirs the agent cannot see
+
+
 def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
     """Who holds the permissions lane the spec asks for, classified from the
     agent-side argv the launch builds — lane words, tool and directory flags,
@@ -6393,33 +6425,54 @@ def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
         return "requested"
     if _argv_is_bypass(argv):
         return ""  # a bypass word anywhere: claim nothing, even where an earlier flag may win
+    kind = h.get("kind") or ""
     if is_wrapper(h):
-        return "requested"
-    if h.get("kind") == "codex":
+        # A wrapper may ignore appended argv — but a lane that appended nothing
+        # asks the agent for nothing: no limit, not merely unverifiable.
+        own = cat.get("lanes", {}).get(kind, {}).get(spec.lane) or []
+        return "requested" if spec.lane == (h.get("lane") or "") and own else ""
+    if kind == "codex":
         return _codex_lane_class(argv)
     if spec.lane == "red":
         return ""
-    return _permission_flag_class(h.get("kind") or "", argv)
+    cls = _permission_flag_class(kind, argv)
+    if cls == "agent":
+        # The class is what the lane's own argv earns, so the value in force
+        # must be the lane's own: another flag on the same word (pi's
+        # tools_allow_flag is --tools too) may have overwritten it — vouch
+        # only when the value the agent sees is still the lane's.
+        flag, _acc, eq = _PERMISSION_FLAG[kind]
+        lane_words = (cat.get("lanes") or {}).get(kind, {}).get(spec.lane) or []
+        own = _last_flag_value(lane_words, flag, eq=eq)
+        if own is not None and _last_flag_value(argv, flag, eq=eq) != own:
+            cls = "requested"
+    return cls
 
 
-def _resolved_wall(cat: dict, h: dict, pl: dict | None) -> tuple[str, str, bool]:
-    """(unix_user, nono_profile, door) for the launch, level by level as
-    unix_confine resolves them: the level that names the account names the wall."""
-    hh = h or {}
-    for level in (hh, pl or {}, cat.get("defaults") or {}):
-        uid = str(level.get("unix_user") or "").strip()
-        if uid:
-            return (uid, str(level.get("nono_profile") or "").strip(),
-                    level is hh and str(level.get("wall") or "").strip() == "door")
-    return "", "", False
+def _runs_as_target(cat: dict, h: dict, root: str) -> dict:
+    """(uid, prof, door) the `runs as` row reports, resolved exactly as the
+    launch resolves it: confine_target applies the harness's own cwd before the
+    place is chosen. A resolution the launch refuses still names the configured
+    account, flagged so the row labels it `requested`, never os."""
+    try:
+        t = confine_target(cat, root, h)
+        return {"uid": t["uid"], "prof": t["prof"], "door": t["door"], "ok": True}
+    except SystemExit:
+        try:
+            root = launch_root(cat, root, h)
+        except SystemExit:
+            pass
+        pl = place_for(cat, root)
+        uid = (str((h or {}).get("unix_user") or "")
+               or str((pl or {}).get("unix_user") or "")
+               or str((cat.get("defaults") or {}).get("unix_user") or "")).strip()
+        return {"uid": uid, "prof": "", "door": False, "ok": False}
 
 
-def _runs_as_class(cat: dict, h: dict, pl: dict | None) -> str:
-    """os when the account boundary is kernel-held — a real drop to another uid,
-    or a nono wall. A door, and an account this host cannot name, are only
-    requested: cowbell cannot verify either one, so it claims less (the launch
-    still refuses an unknown account; the sheet labels a door, not plain os)."""
-    uid, prof, door = _resolved_wall(cat, h, pl)
+def _account_level_class(uid: str, prof: str, door: bool) -> str:
+    """The runs_as class one resolved (account, wall, door) earns: os for a
+    real drop or a nono wall, requested for a door or an account this host
+    cannot name, "" when no account is configured."""
     if not uid:
         return ""
     if door:
@@ -6432,7 +6485,37 @@ def _runs_as_class(cat: dict, h: dict, pl: dict | None) -> str:
     return "os" if (drop or prof) else ""
 
 
-def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, pl: dict | None) -> str:
+def _runs_as_class(cat: dict, h: dict, root: str) -> str:
+    """os when the account boundary is kernel-held — a real drop to another uid,
+    or a nono wall. A door, a resolution the launch refuses, and an account this
+    host cannot name are only requested: cowbell cannot verify any of them, so
+    it claims less (the launch still refuses; the sheet labels a door, not
+    plain os)."""
+    t = _runs_as_target(cat, h, root)
+    if not t["ok"]:
+        return "requested"
+    return _account_level_class(t["uid"], t["prof"], t["door"])
+
+
+def _catalog_runs_as_natural(cat: dict, h: dict) -> str:
+    """`catalog --check`'s read of the natural runs_as class: the harness's own
+    account level when it names one, else the strongest a place or [defaults]
+    could supply — confine_target resolves all three the same way."""
+    def level(d):
+        return (str(d.get("unix_user") or "").strip(),
+                str(d.get("nono_profile") or "").strip(),
+                str(d.get("wall") or "").strip() == "door")
+    if level(h or {})[0]:
+        return _account_level_class(*level(h or {}))
+    best = ""
+    for d in list((places(cat) or {}).values()) + [cat.get("defaults") or {}]:
+        cls = _account_level_class(*level(d))
+        if _CLASS_RANK[cls] > _CLASS_RANK[best]:
+            best = cls
+    return best
+
+
+def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
     """The class a row's own settings earn, before any `enforce` override."""
     if key == "lane":
         return _lane_class(cat, h, spec)
@@ -6440,26 +6523,39 @@ def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, pl: dict | No
         val = spec.allow if key == "allow" else spec.deny
         if not val:
             return ""
+        # a bypass launch limits nothing the allow or dirs rows name; deny still binds
+        if key == "allow" and _spec_is_bypass(cat, h, spec):
+            return ""
         return "requested" if is_wrapper(h) or not h.get(f"tools_{key}_flag") else "agent"
     if key == "dirs":
         if not spec.dirs:
             return ""
+        if _spec_is_bypass(cat, h, spec):
+            return ""
         return "requested" if is_wrapper(h) or not h.get("add_dir_flag") else "agent"
     if key == "runs_as":
-        return _runs_as_class(cat, h, pl)
+        return _runs_as_class(cat, h, root)
     return ""
+
+
+# Rows a word after `--` can silently re-set: a dash-word there means cowbell
+# vouches for nothing it could change.
+_FLAG_ROWS = ("lane", "allow", "deny", "dirs")
 
 
 def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
     """Who holds the limit a sheet row sets: "os", "agent", "requested", or ""
     when the row sets no limit. A row's `enforce` table may override — but only
     downward: a config file must not be able to claim protection."""
-    cls = _natural_class(cat, h, key, spec, place_for(cat, root))
+    cls = _natural_class(cat, h, key, spec, root)
     ov = h.get("enforce")
     if isinstance(ov, dict):
         want = ov.get(key)
         if isinstance(want, str) and want in ENFORCE_CLASSES and _CLASS_RANK[want] < _CLASS_RANK[cls]:
             cls = want
+    if key in _FLAG_ROWS and _CLASS_RANK[cls] > _CLASS_RANK["requested"] and \
+            any(str(w).startswith("-") for w in spec.extra or []):
+        cls = "requested"  # a word after `--` that reads as a flag could re-set this row
     return cls
 
 
@@ -6467,7 +6563,7 @@ def _limit_tag(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str
     """The suffix a limit row carries in the sheet: the class word, "no limit"
     for a lane the row asks to bypass, or "door (own sandbox)" for a command
     that raises its own wall — never a tag that sounds protective."""
-    if key == "runs_as" and _resolved_wall(cat, h, place_for(cat, root))[2]:
+    if key == "runs_as" and _runs_as_target(cat, h, root)["door"]:
         return "door (own sandbox)"
     cls = limit_enforcement(cat, h, key, spec, root)
     if not cls:
@@ -6539,8 +6635,7 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
         shown = _middle_cut(shown, max(12, cols - 24 - len(suffix)))
         body.append(f"     {paint(f'{label:<14}', SECONDARY)} {_sheet_value(k, shown, changed)}"
                     f"{paint(suffix, FAINT)}")
-    uid = (h.get("unix_user") or (place_for(cat, root) or {}).get("unix_user")
-           or (cat.get("defaults") or {}).get("unix_user") or "")
+    uid = _runs_as_target(cat, h, root)["uid"]
     runs_as = f"{'runs as':<14}"
     who = uid or os.environ.get("USER") or "you"
     tag = _limit_tag(cat, h, "runs_as", spec, root)

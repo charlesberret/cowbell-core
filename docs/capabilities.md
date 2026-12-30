@@ -84,9 +84,10 @@ judgements rest on the flags cowbell passes and each vendor's documentation
   (pi's `red = []`), is no limit at all and gets none of the three words:
   `--permission-mode bypassPermissions`, `--always-approve`,
   `--approval-mode yolo`, `--dangerously-bypass-approvals-and-sandbox`,
-  `--sandbox danger-full-access`. The one exception is a verified account
-  drop behind a nono wall: the kernel holds the session whatever the lane
-  asked, and the class is `os`.
+  `--sandbox danger-full-access`. An account behind a nono wall is the
+  exception on the `runs as` row, not this one: the kernel holds the
+  session whatever the lane asked, so `runs as` reads `os` while the lane
+  itself still shows `no-limit`.
 - **—** — the kind has no preset for that lane (no `[lanes.<kind>]` table,
   or the lane is not in it): nothing is passed and the agent keeps its own
   defaults. This says nothing about what the agent can do — only that
@@ -94,10 +95,11 @@ judgements rest on the flags cowbell passes and each vendor's documentation
 
 No seed row carries `unix_user`, `nono_profile`, `wall`, or `command`, so
 every class cell above is decided by the lane argv alone. Add them to your
-own catalog copy and the class moves: an account behind a nono wall to `os`
-for every lane, bypass included; a door or a wrapper to `requested` on a
-lane that asks the agent for something — on a bypass or empty lane they
-change nothing and the class stays `no-limit`.
+own catalog copy and the sheet moves: an account behind a nono wall makes
+the `runs as` row `os` whatever the lane — every lane keeps its own class,
+a bypass lane included; a door or a wrapper takes the lane to `requested`
+on a lane that asks the agent for something — on a bypass or empty lane
+they change nothing and the class stays `no-limit`.
 
 ## Where the flags are documented
 
