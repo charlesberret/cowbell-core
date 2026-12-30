@@ -167,7 +167,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(hm.unique_name("a", {"a", "a-2"}), "a-3")
 
 
-class Flags(unittest.TestCase):
+class JsonFlag(unittest.TestCase):
     def test_json_flag(self):
         opts, pos = hm.parse_flags(["--json", "--place", "lobby"])
         self.assertTrue(opts.get("json"))
