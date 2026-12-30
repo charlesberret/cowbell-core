@@ -207,8 +207,9 @@ class PythonVersionTrap(unittest.TestCase):
             raise unittest.SkipTest("no module-level Python 3.11 trap on main")
 
         snippet = (
-            "import sys\n"
-            "sys.version_info = (3, 9, 0, 'final', 0)\n"
+            "import collections, sys\n"
+            "V = collections.namedtuple('V', 'major minor micro releaselevel serial')\n"
+            "sys.version_info = V(3, 9, 0, 'final', 0)\n"
             f"with open({str(ROOT / 'cowbell.py')!r}) as fh:\n"
             "    src = fh.read()\n"
             "ns = {'__name__': 'cowbell', '__file__': 'cowbell.py'}\n"
