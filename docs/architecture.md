@@ -377,6 +377,16 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   own `cwd`, or the launch is inside a place owned by the dropping account;
   `nono_proxy_port` adds `--proxy-port` (verified: `cowbell.py`
   `unix_confine()`).
+- `confine_target` is the pure half of `unix_confine`: it resolves the account
+  and wall a launch would use (harness, then place, then `[defaults]`) and runs
+  every catalog-level refusal, while the host checks (account exists, wall file
+  and door trustworthy, `nono`/`agent-run` on PATH) stay in `unix_confine`.
+  Every roster writer records the resolved pair as `uid`/`wall`; `cmd_enter`
+  re-resolves on resume and refuses when either changed — a row with no `uid`
+  key resumes unchecked, and the recorded values are untrusted text: compared
+  and printed through `CONTROL_WIDE` cleaning, never used to pick an account or
+  build a command (verified: `cowbell.py` `confine_target()`,
+  `_recorded_boundary()`, `cmd_enter()`).
 - DRAFT — needs maintainer check: what `agent-run`, `nono`, and a "door" command
   actually enforce — they are external binaries; this tree only verifies how
   cowbell invokes them.

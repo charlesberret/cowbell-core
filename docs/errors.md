@@ -517,6 +517,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Make `requires` a list of argvs, each a list of strings: `requires = [["model-server", "status"]]`. |
 | Source | `cowbell.py` |
 
+### refused — {} ran as {}; resuming it now resolves to {}. Restore the cat...
+
+| | |
+|--|--|
+| Message | `cowbell: refused — {} ran as {}; resuming it now resolves to {}. Restore the catalog entry it ran under, or start a new session.` |
+| Cause | The roster records the unix account and wall the sitting was launched under (`uid`, `wall`), and the catalog now resolves to a different account, a different wall, or none — the resume would silently come back across a different boundary. |
+| Fix | Restore the catalog entry it ran under (the harness, place, or `[defaults]` `unix_user`/`nono_profile`/`wall`), or start a new session with `cowbell new`. A row written before this record has no `uid` and resumes as before. |
+| Source | `cowbell.py` |
+
 ### refused — {} requires {!r}, which exited {}
 
 | | |
