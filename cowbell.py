@@ -699,6 +699,11 @@ def bind_sitting(row: dict, live: dict) -> None:
     """Copy the live occupant's pane, session, kind, and cwd onto a roster row."""
     sid = live.get("session_id") or ((live.get("agent_session") or {}).get("value") or "")
     if sid:
+        if sid != (row.get("session_id") or ""):
+            # the recorded boundary describes the session it was written for;
+            # a different session carries none unless its own launch wrote it
+            row.pop("uid", None)
+            row.pop("wall", None)
         row["session_id"] = sid
     live_kind = live.get("kind") or live.get("agent") or ""
     old_kind = row.get("kind") or ""
@@ -2098,8 +2103,11 @@ def build_registry(cat: dict, root: str, agents: list[dict], panes: list[dict], 
         cold_rows.append({**named, "status": "unknown" if pane_alive else "cold", "pane_alive": pane_alive})
     trace.event("names", ms=_ms(t_names), reads=n_names)
 
-    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane
-    seen_ids = {x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane.
+    # Rows skipped above (pane alive, already Active, harness not admitted) still claim
+    # their session id — history must not re-offer the same session under another harness.
+    seen_ids = ({x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+                | {x.get("session_id") for x in rows_here})
     for r in (history or []):
         if r.get("session_id") in seen_ids or (allowed and r.get("harness") not in allowed):
             continue
@@ -2919,10 +2927,10 @@ def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
     The level that names the uid names the wall: the harness's `unix_user`/`nono_profile`/
     `wall = "door"`, else the place's, else [defaults]'. Returns the resolved `uid` (the account
     name, "" for no drop), `prof`, `door`, `port`, and `wall` — the wall the sitting actually
-    launches behind ("door", the profile path, or ""; nothing confines a launch that names no
-    account, so a profile left with no unix_user does not count). The host checks — the account
-    exists, the wall file and the door are trustworthy, nono and agent-run are on PATH — stay in
-    unix_confine, so a resume can compare this resolution without touching them."""
+    launches behind ("door:<command path>", the profile path, or ""; nothing confines a launch
+    that names no account, so a profile left with no unix_user does not count). The host checks —
+    the account exists, the wall file and the door are trustworthy, nono and agent-run are on
+    PATH — stay in unix_confine, so a resume can compare this resolution without touching them."""
     root = launch_root(cat, root, h)
     pl = place_for(cat, root)
     hh, pp = h or {}, pl or {}
@@ -2963,8 +2971,12 @@ def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
             f"cowbell: refused — no unix_user for {tilde(root)}; "
             "set [places.*] unix_user or use agent-run <uid> -- …"
         )
+    command = val(hh, "command")
+    # the wall records the door's identity — a swap of one door command for another
+    # is a changed wall, not the same one
+    wall = (f"door:{os.path.realpath(command)}" if command else "door") if door else prof
     return {"root": root, "who": who, "uid": uid, "prof": prof, "door": door, "port": port,
-            "wall": ("door" if door else prof) if uid else "",
+            "wall": wall if uid else "",
             "own_folder": bool(h_uid and val(hh, "cwd")), "own_place": val(pp, "unix_user") == uid}
 
 
@@ -2984,11 +2996,13 @@ def _recorded_boundary(cat: dict | None, root: str, h: dict | None) -> dict:
 
 def _boundary_phrase(uid: str, wall: str) -> str:
     """uid/wall (recorded or freshly resolved) as refusal text: 'lab' behind '/p.json', 'lab'
-    behind a door, 'lab' with no wall, the invoking account with no wall. A value out of the
-    roster file is untrusted text — it is compared and, through the control-character cleaning
-    here, printed; it is never used to pick an account or to build a command."""
+    behind the door '/door', 'lab' with no wall, the invoking account with no wall. A value out
+    of the roster file is untrusted text — it is compared and, through the control-character
+    cleaning here, printed; it is never used to pick an account or to build a command."""
     who = f"{CONTROL_WIDE.sub('', uid)!r}" if uid else "the invoking account"
-    if wall == "door":
+    if wall.startswith("door:"):
+        return f"{who} behind the door {CONTROL_WIDE.sub('', wall[5:])!r}"
+    if wall == "door":  # a row recorded before the door path was part of the record
         return f"{who} behind a door"
     if wall:
         return f"{who} behind {CONTROL_WIDE.sub('', wall)!r}"
@@ -4163,6 +4177,7 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
     root, place, _ = resolve_root(cat, root or ctx.cwd)
     scoped = scoped_catalog(cat, place)
     r = target
+    rows = None
     if r is None:
         rows = load_roster()
         hits = [x for x in rows if x.get("name") == name and at_or_beneath(x.get("cwd", ""), root)]
@@ -4192,6 +4207,23 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
                 raise SystemExit(f"cowbell: ambiguous session {name!r} matches: {matches}")
         else:
             raise SystemExit(f"cowbell: no session {name!r} on roster or in history")
+    # A session id the roster knows resolves from the roster row — a history hit for the
+    # same session has no uid/wall of its own, so it never supplies the boundary check.
+    sid = str(r.get("session_id") or "")
+    if sid:
+        if rows is None:
+            rows = load_roster()
+        bound = [x for x in rows if str(x.get("session_id") or "") == sid]
+        if bound:
+            triples = {(str(x.get("harness") or ""), str(x.get("uid") or ""), str(x.get("wall") or ""))
+                       for x in bound}
+            if len(triples) > 1:
+                raise SystemExit(
+                    f"cowbell: refused — session {sid!r} is on the roster under different "
+                    "accounts or walls; keep one row for it"
+                )
+            if not any(x is r for x in bound):
+                r = bound[0]
     live = ctx.live.agent(r["name"])
     if live and live.get("pane_id"):
         print(ctx.live.focus({**live, "name": r["name"]}))
@@ -4200,18 +4232,22 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
         if r.get("pane_id") and a.get("pane_id") == r.get("pane_id"):
             print(ctx.live.focus({**a, "name": r["name"]}))
             return True
-    hid = r.get("harness") or r.get("kind") or ""
-    h = _resume_harness(scoped, r)
+    hid = str(r.get("harness") or r.get("kind") or "")
+    rname = CONTROL_WIDE.sub("", str(r.get("name") or name))
+    # A recorded non-empty uid or wall binds the sitting to its harness id: a row whose
+    # harness is gone or not admitted refuses instead of falling back by kind.
+    h = (harness_by_id(scoped, str(r.get("harness") or "")) if (r.get("uid") or r.get("wall"))
+         else _resume_harness(scoped, r))
     if not h:
         where = f"place {place['name']}" if place else "this catalog"
-        raise SystemExit(f"cowbell: {r['name']} uses harness {hid!r} which may not resume in {where}")
+        raise SystemExit(f"cowbell: {rname} uses harness {hid!r} which may not resume in {where}")
     cat = scoped
     if "uid" in r:  # a row written before the boundary record resumes as it always has
         t = confine_target(cat, r.get("cwd") or root or ctx.cwd, h)
         rec_uid, rec_wall = str(r.get("uid") or ""), str(r.get("wall") or "")
         if (rec_uid, rec_wall) != (t["uid"], t["wall"]):
             raise SystemExit(
-                f"cowbell: refused — {r.get('name') or name} ran as {_boundary_phrase(rec_uid, rec_wall)}; "
+                f"cowbell: refused — {rname} ran as {_boundary_phrase(rec_uid, rec_wall)}; "
                 f"resuming it now resolves to {_boundary_phrase(t['uid'], t['wall'])}. "
                 "Restore the catalog entry it ran under, or start a new session."
             )
@@ -4367,19 +4403,24 @@ def cmd_adopt(ctx: Ctx, cat: dict, name: str | None = None, pane_id: str | None 
     base = slug(roster_as or sitting or (title if not noisy else kind))
     rows = load_roster()
     nm = unique_name(base, {r["name"] for r in rows if r.get("pane_id") != a.get("pane_id")})
+    sid = (a.get("agent_session") or {}).get("value") or ""
+    # cowbell did not launch this session, so no boundary is computed for it; a row it
+    # replaces that already carries the pair keeps it — the record belongs to the session
+    prior = next((r for r in rows if sid and r.get("session_id") == sid and ("uid" in r or "wall" in r)),
+                 None)
     rows = [r for r in rows if r.get("pane_id") != a.get("pane_id")]
     h = harness_by_id(cat, kind)
     cwd = a.get("cwd") or ctx.cwd
     place = place_for(cat, cwd)
     row = {
         "name": nm, "cwd": cwd, "harness": h["id"] if h else kind, "kind": kind,
-        "model": "", "lane": "", "session_id": (a.get("agent_session") or {}).get("value") or "",
+        "model": "", "lane": "", "session_id": sid,
         "pane_id": a.get("pane_id"), "tab_id": a.get("tab_id"), "workspace_id": a.get("workspace_id"),
         "label": title or nm, "created": now(), "source": "adopt",
         "place": (place or {}).get("name") or "",
     }
-    if cat is not None:
-        row.update(_recorded_boundary(cat, cwd, _resume_harness(cat, row)))
+    if prior is not None:
+        row["uid"], row["wall"] = prior.get("uid") or "", prior.get("wall") or ""
     if roster_as:
         row["name_source"] = "pinned"  # an explicit name; a guessed one stays replaceable
     rows.append(row)
@@ -4399,11 +4440,12 @@ def accepted_pin(text: str) -> str:
     return s
 
 
-def pin_session_name(current: str, new: str, target: dict | None = None, cat: dict | None = None) -> str:
+def pin_session_name(current: str, new: str, target: dict | None = None) -> str:
     """Pin `new` on the roster row `current` names, or whose session id is `current`.
 
     Works with herdr down: the badge publish is best-effort. A history row that
-    was never on the roster is added so the pin survives the next refresh.
+    was never on the roster is added so the pin survives the next refresh; it
+    gets no uid/wall — only a launch cowbell made records that pair.
     """
     rows = load_roster()
     nm = accepted_pin(new)
@@ -4425,8 +4467,6 @@ def pin_session_name(current: str, new: str, target: dict | None = None, cat: di
                 "model": target.get("model") or "", "lane": target.get("lane") or "",
                 "created": now(), "source": "rename",
             }
-            if cat is not None:
-                row.update(_recorded_boundary(cat, row["cwd"], _resume_harness(cat, row)))
             rows.append(row)
             hits = [row]
     if len(hits) != 1:
@@ -6751,11 +6791,13 @@ def persist_canonical(reg: dict, rows: list[dict]) -> bool:
     return changed
 
 
-def remember_live(reg: dict, rows: list[dict], cat: dict | None = None) -> int:
+def remember_live(reg: dict, rows: list[dict]) -> int:
     """Running agents go on the roster as they are seen, so they can be resumed later. No adopt step.
 
     A cold sitting whose session, name+cwd, or unique cwd matches is rebound
-    instead of minting a second name (herdr-dev-2).
+    instead of minting a second name (herdr-dev-2). Rows made here carry no
+    uid/wall — only a launch cowbell made records that pair; a row for a session
+    that already has the pair keeps it.
     """
     taken = {r["name"] for r in rows}
     live_ids = {str(x.get("pane_id") or "") for x in reg["live"] if x.get("pane_id")}
@@ -6776,8 +6818,10 @@ def remember_live(reg: dict, rows: list[dict], cat: dict | None = None) -> int:
                "lane": "", "session_id": r["session_id"], "pane_id": r["pane_id"],
                "workspace_id": r.get("workspace_id"), "label": r["name"], "created": now(),
                "last_seen": now()[:10], "place": r.get("place", ""), "source": "seen"}
-        if cat is not None:
-            row.update(_recorded_boundary(cat, r["cwd"], _resume_harness(cat, row)))
+        prior = next((x for x in rows
+                      if x.get("session_id") == r["session_id"] and ("uid" in x or "wall" in x)), None)
+        if prior is not None:
+            row["uid"], row["wall"] = prior.get("uid") or "", prior.get("wall") or ""
         rows.append(row)
         r["on_roster"] = True
         taken.add(name)
@@ -6830,7 +6874,7 @@ def picker(ctx: Ctx, cat: dict) -> int:
                         live=len(reg["live"]), cold=len(reg["cold"]), startable=len(reg["startable"]))
             if place:
                 reg["place_note"] = place["name"] + (" · from ~" if remapped and root == place["cwd"] else "")
-            remember_live(reg, rows, cat)
+            remember_live(reg, rows)
             if persist_canonical(reg, rows):
                 save_roster(rows)
             # publish sidebar identity once per event (a state change seen
@@ -6897,7 +6941,7 @@ def picker(ctx: Ctx, cat: dict) -> int:
                         cur = hit["target"].get("name") or ""
                         typed = ask(f"  rename {cur} to: ", cur)
                         if typed.strip() and slug(typed) != cur:
-                            nm = pin_session_name(cur, typed, target=hit["target"], cat=cat)
+                            nm = pin_session_name(cur, typed, target=hit["target"])
                             flash = f"pinned {nm}"
                     except KeyboardInterrupt:
                         pass
@@ -7153,7 +7197,7 @@ def main(argv: list[str]) -> int:
             if len(pos) != 2 and not (opts.get("help") or opts.get("h")):
                 return 2
             return 0
-        print(f"pinned {pin_session_name(pos[0], pos[1], cat=cat)}")
+        print(f"pinned {pin_session_name(pos[0], pos[1])}")
         return 0
     if cmd == "adopt":
         cmd_adopt(ctx, cat, name=pos[0] if pos else None, pane_id=opts.get("pane"))

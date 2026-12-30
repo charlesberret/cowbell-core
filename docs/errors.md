@@ -454,6 +454,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Resume a different session from `cowbell sessions`, or rename the session so its id starts with a letter or digit. |
 | Source | `cowbell.py` |
 
+### refused — session {!r} is on the roster under different accoun...
+
+| | |
+|--|--|
+| Message | `cowbell: refused — session {!r} is on the roster under different accounts or walls; keep one row for it` |
+| Cause | Two or more roster rows claim the same session id and disagree on the harness, `uid`, or `wall` recorded for it — cowbell cannot tell which boundary the sitting launched under. |
+| Fix | Keep the row whose account and wall the session really ran under and delete the others. Do not delete them all: a session with no row resumes from history with no check. The roster lives in the state dir (`COWBELL_STATE_DIR`, default `~/.local/state/cowbell`). |
+| Source | `cowbell.py` |
+
 ### refused — the home of {!r} is not a directory it owns
 
 | | |
@@ -522,8 +531,8 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: refused — {} ran as {}; resuming it now resolves to {}. Restore the catalog entry it ran under, or start a new session.` |
-| Cause | The roster records the unix account and wall the sitting was launched under (`uid`, `wall`), and the catalog now resolves to a different account, a different wall, or none — the resume would silently come back across a different boundary. |
-| Fix | Restore the catalog entry it ran under (the harness, place, or `[defaults]` `unix_user`/`nono_profile`/`wall`), or start a new session with `cowbell new`. A row written before this record has no `uid` and resumes as before. |
+| Cause | A launch cowbell made records the unix account and wall the sitting ran under (`uid`, `wall` — a door wall records `door:<command path>`), and the catalog now resolves to a different account, a different wall, or none — the resume would silently come back across a different boundary. |
+| Fix | Restore the catalog entry it ran under (the harness, place, or `[defaults]` `unix_user`/`nono_profile`/`wall`/`command`), or start a new session with `cowbell new`. A row written before this record, or for a session cowbell did not start (adopted, renamed, seen live), has no `uid` and resumes as before. The record catches catalog changes; it is not tamper protection — whoever can write the roster file can delete or rewrite it, and it does not notice a profile's contents changed at the same path, a door or wrapper script's contents or its own private sandbox, `nono_proxy_port`/`--allow-cwd` changes, or the lane's flags (taken from today's catalog). |
 | Source | `cowbell.py` |
 
 ### refused — {} requires {!r}, which exited {}
@@ -810,8 +819,8 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: {} uses harness {!r} which may not resume in {}` |
-| Cause | Harness id, install, or catalog field does not match what you asked for. |
-| Fix | Run `cowbell catalog`, install the agent CLI, or adjust harness/place settings. |
+| Cause | The harness the sitting was recorded under is gone from the catalog or not admitted by this place's `allow_harness`. For a sitting with a recorded `uid`/`wall`, only its own harness id may resume it — there is no fallback to another harness of the same kind. |
+| Fix | Restore the harness to the catalog or the place's `allow_harness`, or start a new session with `cowbell new`. |
 | Source | `cowbell.py` |
 
 ### {}: empty catalog
