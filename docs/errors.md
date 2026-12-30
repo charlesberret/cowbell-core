@@ -499,6 +499,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Set `unix_user` on the same harness row, or remove its wall fields. |
 | Source | `cowbell.py` |
 
+### refused — {} cannot deny {!r}: {}
+
+| | |
+|--|--|
+| Message | `cowbell: refused — {} cannot deny {!r}: {}` |
+| Cause | A deny list was asked for (`--deny`, or `tools_deny` on the harness) and would not reach the agent: the harness has no `tools_deny_flag`, or it is a wrapper and the list is not the one its own row sets. Resume and `--dry-run` refuse the same way. |
+| Fix | Drop the deny list, or set `tools_deny_flag` to the agent's own flag. For a wrapper, set `tools_deny` and `tools_deny_flag` on its row. |
+| Source | `cowbell.py` |
+
 ### refused — {} on {}: blocked {} (T4 under-clearance)
 
 | | |

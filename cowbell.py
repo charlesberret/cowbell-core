@@ -2746,6 +2746,20 @@ def _wrapper_catalog_argv(cat: dict, h: dict, model: str, lane: str, allow: str,
     return argv
 
 
+def refuse_lost_deny(h: dict, deny: str) -> None:
+    """A deny list that would not reach the agent stops the launch: a limit someone asked for
+    holds or refuses. A wrapper is handed only the list its own row sets."""
+    if not deny:
+        return
+    if not h.get("tools_deny_flag"):
+        why = "it has no tools_deny_flag in the catalog"
+    elif is_wrapper(h) and deny != (h.get("tools_deny") or ""):
+        why = "a wrapper gets only the tools_deny its own row sets"
+    else:
+        return
+    raise SystemExit(f"cowbell: refused — {h.get('id') or h.get('kind')} cannot deny {deny!r}: {why}")
+
+
 def effort_argv(h: dict, effort: str) -> list[str]:
     """`effort_flag` with the level. A `{}` in the flag is where the level goes
     (codex: `["-c", "model_reasoning_effort={}"]`); otherwise the level follows it."""
@@ -2964,6 +2978,7 @@ def here_command(cat: dict, h: dict, name: str, model="", lane="", allow="", den
                  dirs: list[str] | None = None) -> tuple[list[str], str]:
     """Full command line for this terminal, and the session id cowbell can record for a later resume."""
     import uuid
+    refuse_lost_deny(h, deny)
     argv = build_argv(cat, h, model, lane, allow, deny, seat, resume_id, sitting=name, extra=extra, effort=effort,
                       dirs=dirs)
     session = resume_id
@@ -3770,6 +3785,7 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     trace.event("raise", phase="begin", harness=h.get("id", ""), agent=h.get("kind", ""),
                 name=name, resume=1 if resume_id else 0)
     root = launch_root(cat, root, h)
+    refuse_lost_deny(h, deny)
     argv = build_argv(cat, h, model, lane, allow, deny, seat, resume_id, sitting=name, extra=extra, effort=effort,
                       dirs=dirs)
     place = place_for(cat, root)
@@ -6355,12 +6371,12 @@ def verify_harness_interactive(cat: dict, h: dict) -> None:
             print(f"  {paint('WARN', GOLD, bold=True)}  tools_allow set but tools_allow_flag missing")
 
     deny = h.get("tools_deny")
-    deny_flag = h.get("tools_deny_flag") or (_KIND_TOOL_FLAGS.get(h.get("kind") or "") or (None, None))[1]
+    deny_flag = h.get("tools_deny_flag")  # the row's own: a launch reads nothing else
     if deny:
         if deny_flag:
             print(f"  {paint(' OK ', GREEN, bold=True)}  tools deny flag: {paint(str(deny_flag), INK)}")
         else:
-            print(f"  {paint('WARN', GOLD, bold=True)}  tools_deny set but tools_deny_flag missing")
+            print(f"  {paint('WARN', GOLD, bold=True)}  tools_deny set but tools_deny_flag missing: a launch is refused")
 
     misses = flag_probe(h)
     if misses is None:
@@ -6412,7 +6428,10 @@ def edit_harness(cat: dict, hid: str) -> bool:
                     hid = new
                     wrote = True
             elif key == "preview":
-                preview_harness_launch(fresh, h)
+                try:
+                    preview_harness_launch(fresh, h)
+                except SystemExit as e:  # a launch it would refuse: say so, stay in the menu
+                    print(f"  {paint(str(e), RED)}")
             elif key == "verify":
                 verify_harness_interactive(fresh, h)
             elif _edit_harness_field(fresh, h, key):
@@ -6596,6 +6615,7 @@ def _agent_command(cat: dict, h: dict, spec: LaunchSpec, mode: str = "tab") -> t
     if mode == "here":
         return here_command(cat, h, spec.name, *spec.launch_args(), resume_id=spec.resume_id,
                             extra=spec.extra or None, effort=spec.effort, dirs=spec.dirs or None)
+    refuse_lost_deny(h, spec.deny)
     argv = spec_argv(cat, h, spec)
     return ([h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv]), spec.resume_id
 
