@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import tomllib
+import tty
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -77,6 +78,60 @@ class RefuseLostDeny(unittest.TestCase):
         cmd = self.here(self.claude, "Bash")
         self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "Bash")
         self.assertEqual(self.here(self.codex, ""), ["codex"])
+
+    def test_nothing_runs_before_the_refusal(self):
+        ran = Path(self.root, "ran")
+        h = {**self.codex, "requires": [["/usr/bin/touch", str(ran)]], "check": ["/usr/bin/touch", str(ran)]}
+        ctx = mock.Mock(cwd=self.root)
+        for deny in ({"deny": "Bash"}, None):
+            with self.subTest(deny=deny), self.assertRaisesRegex(SystemExit, "cannot deny"):
+                if deny:
+                    hm.launch(self.cat, h, "n", self.root, ctx, **deny)
+                else:
+                    hm.launch(self.cat, h, "n", self.root, ctx, "", "", "", "Bash", None)
+        self.assertFalse(ran.exists())
+        ctx.launch.start.assert_not_called()
+        with mock.patch.object(hm, "ensure_accepted"):
+            hm.launch(self.cat, h, "n", self.root, ctx, "m", "green", "", "", "seat", focus=False)
+        self.assertTrue(ran.exists())
+        ctx.launch.start.assert_called_once_with(self.cat, h, "n", self.root, ctx, "m", "green", "", "", "seat",
+                                                 focus=False)
+
+    def test_a_list_the_agent_cannot_take_still_has_a_row_to_clear_it(self):
+        w = {**self.claude, "id": "wrap", "command": "/opt/wrap"}
+        for h in (self.codex, w):
+            with self.subTest(h=h["id"]):
+                def keys(deny):
+                    sp = hm.LaunchSpec(harness=h["id"], name="n", deny=deny, resume_id=SID)
+                    return [r[0] for r in hm.sheet_fields(self.cat, h, sp, self.root, sp)]
+                self.assertIn("deny", keys("Bash"))
+                self.assertNotIn("deny", keys(""))
+
+    def test_emptying_a_sheet_row_clears_it(self):
+        def typed(keys):
+            r, w = os.openpty()
+            self.addCleanup(os.close, r)
+            self.addCleanup(os.close, w)
+            setraw = tty.setraw
+
+            def raw_then_type(fd, when):
+                setraw(fd, when)
+                os.write(r, keys)
+            with mock.patch.object(tty, "setraw", raw_then_type), \
+                 mock.patch.object(hm, "tui_ok", return_value=True), mock.patch.object(sys, "stdin") as stdin, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                stdin.fileno.return_value = w
+                sp = hm.LaunchSpec(harness="claude", name="n", allow="Read", deny="Bash", dirs=[self.root])
+                hm.sheet_edit(self.cat, self.claude, sp, "deny", self.root, set())
+                return sp.deny
+        self.assertEqual(typed(b"\x15\r"), "")
+        self.assertEqual(typed(b"\r"), "Bash")
+        for key, empty in (("allow", ""), ("deny", ""), ("dirs", [])):
+            with self.subTest(key=key), mock.patch.object(hm, "tui_ok", return_value=False), \
+                 mock.patch("builtins.input", return_value=""):
+                sp = hm.LaunchSpec(harness="claude", name="n", allow="Read", deny="Bash", dirs=[self.root])
+                hm.sheet_edit(self.cat, self.claude, sp, key, self.root, set())
+                self.assertEqual(getattr(sp, key), empty)
 
     def new(self, h, **kw):
         out = io.StringIO()

@@ -3372,13 +3372,14 @@ def spawn_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", l
     return {"pane_id": pane_id, "pid": proc.pid}
 
 
-def launch(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", *args, **kw):
+def launch(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", lane="", allow="", deny="", *args, **kw):
     """Start or resume through the host chosen once: a new herdr tab, or this terminal.
     The row's `requires` run first, here, so a model server is up before the agent asks it; then a
-    stale `check` runs, so an unproven row never opens."""
+    stale `check` runs, so an unproven row never opens. A deny list that would be lost refuses before either."""
+    refuse_lost_deny(h, deny)
     run_requires(h)
     ensure_accepted(h)
-    return ctx.launch.start(cat, h, name, root, ctx, *args, **kw)
+    return ctx.launch.start(cat, h, name, root, ctx, model, lane, allow, deny, *args, **kw)
 
 
 # --- hosts ---------------------------------------------------------------------
@@ -4943,6 +4944,8 @@ def cmd_catalog_check(cat: dict) -> int:
         rq = h.get("requires")
         if rq is not None and not (isinstance(rq, list) and all(is_argv(a) for a in rq)):
             problems.append(f"harness {hid}: requires must be a list of argvs (lists of strings)")
+        if h.get("tools_deny") and not h.get("tools_deny_flag"):
+            warns.append(f"harness {hid}: tools_deny has no tools_deny_flag, so every launch is refused")
         enf = h.get("enforce")
         if enf is not None:
             if not isinstance(enf, dict):
@@ -5630,18 +5633,19 @@ def menu(body: list[str], rows: list[int], hints, selected: int = 0,
 
 # --- ui --------------------------------------------------------------------------
 
-def ask(prompt: str, default: str = "") -> str:
-    """One line of text. On a terminal esc cancels (KeyboardInterrupt), like ctrl-c."""
+def ask(prompt: str, default: str = "", blank: bool = False) -> str:
+    """One line of text. On a terminal esc cancels (KeyboardInterrupt), like ctrl-c.
+    An empty answer keeps the default, or with `blank` clears it."""
     if tui_ok():
-        return line_input(prompt, default)
+        return line_input(prompt, default, blank)
     try:
         v = input(prompt).strip()
     except EOFError:
         return default
-    return v or default
+    return v if blank else v or default
 
 
-def line_input(prompt: str, default: str = "") -> str:
+def line_input(prompt: str, default: str = "", blank: bool = False) -> str:
     import select, termios, tty
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
@@ -5660,7 +5664,7 @@ def line_input(prompt: str, default: str = "") -> str:
                 if ev == ("key", "esc"):
                     raise KeyboardInterrupt
                 if ev == ("key", "enter"):
-                    return buf.strip() or default
+                    return buf.strip() if blank else buf.strip() or default
                 if ev == ("key", "backspace"):
                     buf = buf[:-1]
                 elif ev[0] == "char" and ev[1] == "\x15":  # ctrl-u
@@ -6428,10 +6432,7 @@ def edit_harness(cat: dict, hid: str) -> bool:
                     hid = new
                     wrote = True
             elif key == "preview":
-                try:
-                    preview_harness_launch(fresh, h)
-                except SystemExit as e:  # a launch it would refuse: say so, stay in the menu
-                    print(f"  {paint(str(e), RED)}")
+                preview_harness_launch(fresh, h)
             elif key == "verify":
                 verify_harness_interactive(fresh, h)
             elif _edit_harness_field(fresh, h, key):
@@ -6939,7 +6940,7 @@ def sheet_fields(cat: dict, h: dict, spec: LaunchSpec, root: str,
     if h.get("tools_allow_flag") and not is_wrapper(h):
         label, empty = ("pre-approved", "none") if preapproves(h) else ("tools allow", "all")
         rows.append(("allow", label, spec.allow or empty, spec.allow != d.allow))
-    if h.get("tools_deny_flag") and not is_wrapper(h):
+    if spec.deny or (h.get("tools_deny_flag") and not is_wrapper(h)):  # a set list always shows, so it can be cleared
         rows.append(("deny", "tools deny", spec.deny or "none", spec.deny != d.deny))
     if h.get("add_dir_flag"):
         shown = ", ".join(tilde(x) for x in spec.dirs) if spec.dirs else "none"
@@ -7098,12 +7099,12 @@ def sheet_edit(cat: dict, h: dict, spec: LaunchSpec, key_: str, root: str, taken
                 spec.lane = LANES[j]
         elif key_ == "allow":
             spec.allow = ask("  tools that run without asking (empty = none): " if preapproves(h)
-                             else "  tools allow (empty = all): ", spec.allow)
+                             else "  tools allow (empty = all): ", spec.allow, blank=True)
         elif key_ == "deny":
-            spec.deny = ask("  tools deny (empty = none): ", spec.deny)
+            spec.deny = ask("  tools deny (empty = none): ", spec.deny, blank=True)
         elif key_ == "dirs":
             cur = ", ".join(tilde(x) for x in spec.dirs)
-            raw = ask("  other directories, comma-separated (empty = none): ", cur)
+            raw = ask("  other directories, comma-separated (empty = none): ", cur, blank=True)
             spec.dirs = parse_dirs(raw.split(","))
         elif key_ == "seat":
             found = seat_file(root)

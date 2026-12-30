@@ -505,7 +505,7 @@ CI enforces that every template extracted from source appears below (see `tests/
 |--|--|
 | Message | `cowbell: refused — {} cannot deny {!r}: {}` |
 | Cause | A deny list was asked for (`--deny`, or `tools_deny` on the harness) and would not reach the agent: the harness has no `tools_deny_flag`, or it is a wrapper and the list is not the one its own row sets. Resume and `--dry-run` refuse the same way. |
-| Fix | Drop the deny list, or set `tools_deny_flag` to the agent's own flag. For a wrapper, set `tools_deny` and `tools_deny_flag` on its row. |
+| Fix | Drop the deny list (for a session recorded with one, set `tools deny` to none on its launch sheet), or set `tools_deny_flag` to the agent's own flag. For a wrapper, set `tools_deny` and `tools_deny_flag` on its row. |
 | Source | `cowbell.py` |
 
 ### refused — {} on {}: blocked {} (T4 under-clearance)
@@ -992,6 +992,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Message | `harness {}: requires must be a list of argvs (lists of strings)` |
 | Cause | The row's `requires` is not a list of non-empty lists of strings. A bare string, as the whole value or as an entry, is refused, not wrapped into one argv; at launch the same rule refuses the row (see `requires must be a list of argvs`). |
 | Fix | Write `requires = [["model-server", "status"]]`, not `requires = "model-server status"` or `requires = ["model-server"]`. |
+| Source | `cowbell.py` |
+
+### harness {}: tools_deny has no tools_deny_flag, so every launch is refused
+
+| | |
+|--|--|
+| Message | `harness {}: tools_deny has no tools_deny_flag, so every launch is refused` |
+| Cause | `catalog --check` found a deny list on a harness that has no flag to pass it with. |
+| Fix | Set `tools_deny_flag` to the agent's own flag, or remove `tools_deny`. |
 | Source | `cowbell.py` |
 
 ### harness {}: unknown egress {!r}
