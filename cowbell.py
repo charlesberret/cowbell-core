@@ -2903,18 +2903,17 @@ def _door_problem(h: dict, target_uid: int | None = None) -> str:
         d = os.path.dirname(d)
 
 
-def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) -> list[str]:
-    """Drop to the harness, place or default unix_user through agent-run, inside its wall.
+def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
+    """The account and wall a launch through unix_confine resolves to, checked as far as the
+    catalog alone can be.
 
-    The level that names the uid names the wall: a harness unix_user needs that harness's own
-    nono_profile or wall = "door"; a place's, the place's nono_profile; [defaults]', its own. A
-    harness wall without a harness unix_user is refused. Fails closed: a drop to another account
-    with no wall refuses, door and nono_profile anywhere in the chain refuse, a nono_profile must
-    be an absolute root-owned file nobody else can write, and a drop needs agent-run (no sudo -u
-    fallback: that would skip agent-run-helper's checks). `--allow-cwd` is passed only when no uid
-    is dropped, the harness starts in its own cwd, or the launch is inside a place whose own
-    unix_user is the dropping account."""
-    import pwd
+    The level that names the uid names the wall: the harness's `unix_user`/`nono_profile`/
+    `wall = "door"`, else the place's, else [defaults]'. Returns the resolved `uid` (the account
+    name, "" for no drop), `prof`, `door`, `port`, and `wall` — the wall the sitting actually
+    launches behind ("door", the profile path, or ""; nothing confines a launch that names no
+    account, so a profile left with no unix_user does not count). The host checks — the account
+    exists, the wall file and the door are trustworthy, nono and agent-run are on PATH — stay in
+    unix_confine, so a resume can compare this resolution without touching them."""
     root = launch_root(cat, root, h)
     pl = place_for(cat, root)
     hh, pp = h or {}, pl or {}
@@ -2955,6 +2954,25 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
             f"cowbell: refused — no unix_user for {tilde(root)}; "
             "set [places.*] unix_user or use agent-run <uid> -- …"
         )
+    return {"root": root, "who": who, "uid": uid, "prof": prof, "door": door, "port": port,
+            "wall": ("door" if door else prof) if uid else "",
+            "own_folder": bool(h_uid and val(hh, "cwd")), "own_place": val(pp, "unix_user") == uid}
+
+
+def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) -> list[str]:
+    """Drop to the harness, place or default unix_user through agent-run, inside its wall.
+
+    The level that names the uid names the wall: a harness unix_user needs that harness's own
+    nono_profile or wall = "door"; a place's, the place's nono_profile; [defaults]', its own. A
+    harness wall without a harness unix_user is refused. Fails closed: a drop to another account
+    with no wall refuses, door and nono_profile anywhere in the chain refuse, a nono_profile must
+    be an absolute root-owned file nobody else can write, and a drop needs agent-run (no sudo -u
+    fallback: that would skip agent-run-helper's checks). `--allow-cwd` is passed only when no uid
+    is dropped, the harness starts in its own cwd, or the launch is inside a place whose own
+    unix_user is the dropping account."""
+    import pwd
+    t = confine_target(cat, root, h)
+    uid, prof, door, port = t["uid"], t["prof"], t["door"], t["port"]
     if not uid:
         return cmd
     try:
@@ -2963,12 +2981,12 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
         raise SystemExit(f"cowbell: unix_user {uid!r} is not on this host")
     drop = os.geteuid() != pw.pw_uid
     if door:
-        why = _door_problem(hh, pw.pw_uid)
+        why = _door_problem(h or {}, pw.pw_uid)
         if why:
-            raise SystemExit(f"cowbell: refused — {who}: {why}")
+            raise SystemExit(f"cowbell: refused — {t['who']}: {why}")
     elif drop and not prof:
         raise SystemExit(
-            f"cowbell: refused — {who} runs as {uid!r} with no wall; set nono_profile beside that "
+            f"cowbell: refused — {t['who']} runs as {uid!r} with no wall; set nono_profile beside that "
             'unix_user, or wall = "door" on a harness whose command raises its own'
         )
     inner = list(cmd)
@@ -2979,9 +2997,7 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
         nono = shutil.which("nono")
         if not nono:
             raise SystemExit("cowbell: nono is not on PATH (needed for this place)")
-        own_folder = bool(h_uid and val(hh, "cwd"))
-        own_place = val(pp, "unix_user") == uid
-        flags = ["--allow-cwd"] if (not drop or own_folder or own_place) else []
+        flags = ["--allow-cwd"] if (not drop or t["own_folder"] or t["own_place"]) else []
         if port is not None:  # the loopback port the account's firewall passes to nono's proxy
             flags += ["--proxy-port", str(port)]
         inner = [nono, "run", "--silent", "--profile", prof, *flags, "--"] + inner
