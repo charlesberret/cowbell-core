@@ -5824,7 +5824,8 @@ def codex_notes(h: dict, argv: list[str], dirs: bool, walled: bool) -> list[str]
     if h.get("kind") != "codex" or _codex_sandbox_state(argv) != "sandboxed":
         return []
     out = ["approvals or codex rules can lift the sandbox"]
-    if dirs and _last_flag_value(argv, "--sandbox") == "read-only":
+    # the same launch with every read-only spelled as no sandbox: if that flips, read-only governs
+    if dirs and _codex_sandbox_state([str(a).replace("read-only", "danger-full-access") for a in argv]) == "none":
         out.append("codex ignores extra folders in read-only")
     if walled:
         out.append("codex's own sandbox may fail inside this wall")
@@ -6851,7 +6852,10 @@ def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) ->
         # names; deny still binds
         if key == "allow" and (preapproves(h) or _spec_is_bypass(cat, h, spec)):
             return ""
-        return "requested" if is_wrapper(h) or not h.get(f"tools_{key}_flag") else "agent"
+        flag = h.get(f"tools_{key}_flag")
+        if is_wrapper(h) or not flag or (key == "allow" and flag != "--tools"):
+            return "requested"  # an allow flag cowbell does not know may only skip prompts
+        return "agent"
     if key == "runs_as":
         return _runs_as_class(cat, h, root)
     return ""

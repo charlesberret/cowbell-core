@@ -538,6 +538,20 @@ class GrilledRows(unittest.TestCase):
         self.assertIn(words, self.sheet("codex", lane="green", dirs=["/tmp"])[1])
         self.assertNotIn(words, self.sheet("codex", lane="yellow", dirs=["/tmp"])[1])
         self.assertNotIn(words, self.sheet("codex", lane="green")[1])
+        codex = hm.harness_by_id(self.cat, "codex")
+        for argv in (["-s", "read-only"], ["-sread-only"], ["--sandbox=read-only"], ["-c", "sandbox_mode=read-only"],
+                     ["-c", 'sandbox_mode="read-only"']):
+            with self.subTest(argv=argv):
+                self.assertIn(words, hm.codex_notes(codex, ["codex"] + argv, True, False))
+        self.assertNotIn(words, hm.codex_notes(codex, ["codex", "-s", "workspace-write", "--add-dir", "/x/read-only"],
+                                               True, False))
+
+    def test_an_unknown_allow_flag_is_only_requested(self):
+        h = {**hm.harness_by_id(self.cat, "claude"), "tools_allow_flag": "--allow-tool"}
+        sp = spec("claude", lane="yellow", allow="Read")
+        self.assertEqual(hm.limit_enforcement(self.cat, h, "allow", sp, self.root), "requested")
+        self.assertEqual(hm.limit_enforcement(self.cat, {**h, "tools_allow_flag": "--tools"}, "allow", sp, self.root),
+                         "agent")
 
     def test_a_walled_codex_says_its_own_sandbox_may_fail(self):
         words = "own sandbox may fail inside this wall"
