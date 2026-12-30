@@ -5816,12 +5816,14 @@ def lane_caveat(h: dict, argv: list[str]) -> str:
 
 
 def codex_notes(h: dict, argv: list[str], dirs: bool, walled: bool) -> list[str]:
-    """What else a codex launch does that its rows would hide. Codex drops --add-dir in
+    """What else a codex launch does that its rows would hide. An approved command, and one
+    an allow rule in a *.rules file matches (the user's or a trusted project's; no prompt),
+    run outside the sandbox (codex-rs core/src/exec_policy.rs, `bypass_sandbox`). Codex drops --add-dir in
     read-only ("Ignoring --add-dir", codex-rs tui/src/additional_dirs.rs), and its own
     sandbox may not start inside a nono wall."""
     if h.get("kind") != "codex" or _codex_sandbox_state(argv) != "sandboxed":
         return []
-    out = []
+    out = ["approvals or codex rules can lift the sandbox"]
     if dirs and _last_flag_value(argv, "--sandbox") == "read-only":
         out.append("codex ignores extra folders in read-only")
     if walled:
@@ -6264,7 +6266,8 @@ def preview_harness_launch(cat: dict, h: dict, root: str = "") -> None:
     if model:
         print(f"  {paint('model:', SECONDARY):<18} {paint(model, INK)}")
     if allow:
-        print(f"  {paint('tools allow:', SECONDARY):<18} {paint(allow, MUTED)}")
+        label = "pre-approved:" if preapproves(h) else "tools allow:"
+        print(f"  {paint(label, SECONDARY):<18} {paint(allow, MUTED)}")
     if deny:
         print(f"  {paint('tools deny:', SECONDARY):<18} {paint(deny, MUTED)}")
     print(f"  {paint('session id:', SECONDARY):<18} {paint(session, FAINT)}")
@@ -6615,8 +6618,8 @@ def command_words(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "
 # Limit-enforcement classes: who actually holds a limit the sheet shows.
 #   os        — the kernel holds it: a real drop to another unix account, a nono
 #               wall, codex --sandbox read-only/workspace-write (for the
-#               commands codex runs, until the user approves one to leave it:
-#               the sheet says "os unless approved").
+#               commands codex runs, except those an approval or a codex rules
+#               file lets out: the sheet says "os, with exceptions").
 #   agent     — only the launched program's own code honours it: a permission
 #               flag cowbell recognizes carrying a value it knows is not a
 #               bypass; a flag that removes tools (--tools, a deny flag).
@@ -6888,7 +6891,7 @@ def _limit_tag(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str
     if not cls:
         return "no limit" if key == "lane" and (spec.lane or "") else ""
     if key == "lane" and cls == "os":
-        return "os unless approved"  # codex can ask to run a command outside its sandbox
+        return "os, with exceptions"  # codex_notes names them
     return cls
 
 

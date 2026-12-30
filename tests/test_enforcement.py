@@ -460,7 +460,7 @@ class SheetTags(unittest.TestCase):
             self.assertTrue(all(len(ln) <= cols or ln.startswith("  ") for ln in body),
                             body)
             body, _, _, _ = self.body("codex", "yellow", cols)
-            self.assertIn("     permissions    yellow · os unless approved", body)
+            self.assertIn("     permissions    yellow · os, with exceptions", body)
             body, _, _, _ = self.body("claude", "red", cols)
             self.assertIn("     permissions    red · no limit", body)
 

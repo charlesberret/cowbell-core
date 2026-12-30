@@ -372,8 +372,9 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   read, `-c` keys are trimmed but never unquoted, the scan stops at `--`, and
   an unreadable or unknown mode says nothing (verified: `cowbell.py`
   `lane_caveat()`, `harnesses.toml` `[lanes.codex]`). `codex_notes()` adds
-  two more lines: read-only drops `--add-dir`, and codex's own sandbox may
-  not start inside a nono wall.
+  what else can surprise: an approval or a codex rules file can lift the
+  sandbox, read-only drops `--add-dir`, and codex's own sandbox may not start
+  inside a nono wall.
 - `shell_join` refuses control characters rather than quoting them (verified:
   `cowbell.py` `shell_join()`, `CONTROL`).
 - `gate` runs the trust `match` verdict before `new`: `blocked` refuses,

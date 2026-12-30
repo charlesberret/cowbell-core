@@ -12,7 +12,8 @@ This table describes **what cowbell passes on the command line**, not
 everything the agent can do. A flag absent here means cowbell does not pass
 it; the agent's own defaults and capabilities still apply. The class
 judgements rest on the flags cowbell passes and each vendor's documentation
-(linked below) — they were not measured by running each agent.
+(linked below) — they were not measured by running each agent. No Codex lane
+has been run, fresh, resumed or behind a wall.
 
 | Harness | Resume | Model | Effort | Tools allow | Tools deny | Other directories | Lanes g·y·r | Seat file | Preset class g·y·r |
 |---|---|---|---|---|---|---|---|---|---|
@@ -66,10 +67,13 @@ judgements rest on the flags cowbell passes and each vendor's documentation
   Codex's own sandbox: `--sandbox read-only` and `--sandbox workspace-write`
   make Codex apply an operating-system sandbox to the commands it runs —
   the class covers those commands, and the sheet writes it as
-  `os unless approved`. Two caveats, both OpenAI-documented: an
+  `os, with exceptions`. Three caveats, the first and last OpenAI-documented: an
   approved request can run outside the sandbox (with `on-request` approval,
   Codex asks when a command needs to go beyond the boundary and an approval
-  lets it), and passing `--sandbox` makes Codex ignore its permission
+  lets it); a command that an allow rule in a Codex `*.rules` file matches
+  runs outside it with no prompt, whether the rule is yours or comes with a
+  project Codex trusts (read from Codex 0.160.1 source,
+  `core/src/exec_policy.rs`); and passing `--sandbox` makes Codex ignore its permission
   profiles — except managed `allowed_permission_profiles`, which makes
   Codex use permission profiles even then. Inside a nono wall Codex's own
   sandbox may fail to start; the sheet says so.

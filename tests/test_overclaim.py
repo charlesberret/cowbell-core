@@ -515,9 +515,23 @@ class GrilledRows(unittest.TestCase):
         for hid in ("claude", "codex"):
             self.assertEqual(self.row(self.sheet(hid, lane="yellow", dirs=["/tmp"])[0], "also in").split()[-1], "/tmp")
 
-    def test_codex_says_its_sandbox_ends_at_an_approval(self):
+    def test_codex_says_its_sandbox_has_exceptions_and_names_them(self):
+        words = "approvals or codex rules can lift the sandbox"
         for lane in ("green", "yellow"):
-            self.assertTrue(self.row(self.sheet("codex", lane=lane)[0], "permissions").endswith("os unless approved"))
+            body, cmd = self.sheet("codex", lane=lane)
+            self.assertTrue(self.row(body, "permissions").endswith("os, with exceptions"))
+            self.assertIn(words, cmd)
+        self.assertNotIn(words, self.sheet("codex", lane="red")[1])
+
+    def test_the_launch_preview_does_not_call_a_pre_approval_a_limit(self):
+        for hid, label in (("claude", "pre-approved:"), ("grok", "pre-approved:"), ("omp", "tools allow:")):
+            out = io.StringIO()
+            with mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd), \
+                    contextlib.redirect_stdout(out):
+                hm.preview_harness_launch(self.cat, {**hm.harness_by_id(self.cat, hid), "tools_allow": "Read"}, self.root)
+            text = hm.ANSI_RE.sub("", out.getvalue())
+            self.assertIn(label, text)
+            self.assertEqual("tools allow:" in text, hid == "omp")
 
     def test_codex_read_only_says_it_drops_the_extra_folder(self):
         words = "codex ignores extra folders in read-only"
