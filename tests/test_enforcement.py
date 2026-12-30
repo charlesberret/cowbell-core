@@ -99,16 +99,23 @@ class LaneClasses(unittest.TestCase):
         self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), "requested")
         # The --sandbox flag outranks -c sandbox_mode wherever they sit (codex-rs
         # sandbox_mode_override); with no flag, -c decides and a bogus mode claims nothing.
-        for argv, want in ((["--sandbox", "read-only"], "os"), ([], "requested")):
+        for argv, want in ((["--sandbox", "read-only", "-c", "sandbox_mode=bogus"], "os"),
+                           (["-c", "sandbox_mode=bogus", "--sandbox", "read-only"], "os"),
+                           (["-c", "sandbox_mode=bogus"], "requested"),
+                           (["-c", "sandbox_mode=workspace-write"], "os")):
             lanes["green"] = argv
             with self.subTest(argv=argv):
-                self.assertEqual(cls(cat, h, "lane",
-                                     spec("codex", lane="green", extra=["-c", "sandbox_mode=bogus"]),
-                                     self.root), want)
+                self.assertEqual(cls(cat, h, "lane", spec("codex", lane="green"), self.root), want)
+        # the same words as a passthrough only reach "requested": an extra flag
+        # can re-set anything, so the sheet vouches for nothing it could change
+        lanes["green"] = ["--sandbox", "read-only"]
+        self.assertEqual(cls(cat, h, "lane",
+                             spec("codex", lane="green", extra=["-c", "sandbox_mode=bogus"]),
+                             self.root), "requested")
         lanes["green"] = []
         self.assertEqual(cls(cat, h, "lane",
                              spec("codex", lane="green", extra=["-c", "sandbox_mode=workspace-write"]),
-                             self.root), "os")
+                             self.root), "requested")
 
     def test_hand_edited_argv_falls_weaker_never_os(self):
         cat = load_seed()
@@ -167,7 +174,7 @@ class ExtraArgvDecides(unittest.TestCase):
         for extra, want in ((["-c", "default_permissions=dev"], "requested"),
                             (["-c", "sandbox_mode=read-only", "-c", "default_permissions=dev"], "requested"),
                             (["-c", "default_permissions=:danger-full-access"], ""),
-                            (["-c", "sandbox_mode=read-only"], "os")):
+                            (["-c", "sandbox_mode=read-only"], "requested")):
             with self.subTest(extra=extra):
                 self.assertEqual(
                     cls(self.cat, h, "lane", spec("codex", lane="green", extra=extra), self.root), want)
@@ -180,21 +187,26 @@ class ExtraArgvDecides(unittest.TestCase):
             with self.subTest(lane=lane):
                 self.assertTrue(any(note in line for line in cmd), cmd)
 
-    def test_unknown_extra_words_keep_the_class(self):
-        # a word whose effect on permissions cowbell does not know does not
-        # downgrade the lane; only a known bypass or an unverifiable value does
+    def test_extra_dash_words_cap_the_class(self):
+        # any passthrough word that reads as a flag could re-set the lane —
+        # the sheet vouches for nothing it could change, known flag or not
         h = hm.harness_by_id(self.cat, "claude")
         self.assertEqual(
             cls(self.cat, h, "lane", spec("claude", lane="green", extra=["--verbose"]), self.root),
+            "requested")
+        # words without a leading "-" (a prompt) change nothing
+        self.assertEqual(
+            cls(self.cat, h, "lane",
+                spec("claude", lane="green", extra=["fix", "the", "tests"]), self.root),
             "agent")
 
-    def test_extra_permission_flag_last_wins(self):
+    def test_extra_permission_flag_caps_the_lane(self):
         h = hm.harness_by_id(self.cat, "claude")
-        # the agent takes the last flag: a later known value keeps the class,
-        # an unrecognized one drops it to requested
+        # a second permission flag in the passthrough is a flag the lane's own
+        # argv cannot vouch for — requested, whatever value it carries
         self.assertEqual(cls(self.cat, h, "lane",
                              spec("claude", lane="green", extra=["--permission-mode", "plan"]),
-                             self.root), "agent")
+                             self.root), "requested")
         self.assertEqual(cls(self.cat, h, "lane",
                              spec("claude", lane="green", extra=["--permission-mode", "bogus"]),
                              self.root), "requested")
@@ -202,12 +214,15 @@ class ExtraArgvDecides(unittest.TestCase):
                              spec("claude", lane="green", extra=["--permission-mode=bogus"]),
                              self.root), "requested")
 
-    def test_tools_lane_conflict_last_wins(self):
-        # pi's tools allow flag is the same word as its permission flag —
-        # the last one in the final argv wins
+    def test_tools_lane_conflict_overwrites_the_lane(self):
+        # pi's tools allow flag is the same word as its permission flag, and
+        # the agent takes the last one — so the class is the lane's only when
+        # the value in force is still the lane's own
         h = hm.harness_by_id(self.cat, "pi")
         self.assertEqual(cls(self.cat, h, "lane",
-                             spec("pi", lane="green", allow="read,write"), self.root), "agent")
+                             spec("pi", lane="green", allow="read,write"), self.root), "requested")
+        self.assertEqual(cls(self.cat, h, "lane",
+                             spec("pi", lane="green", allow="read"), self.root), "agent")
         self.assertEqual(cls(self.cat, h, "lane",
                              spec("pi", lane="green", allow="*"), self.root), "requested")
 
@@ -227,7 +242,8 @@ class PermissionFlagTable(unittest.TestCase):
 
     def test_claude_permission_mode(self):
         self.assertEqual(self.lane_with("claude", ["--permission-mode", "plan"]), "agent")
-        self.assertEqual(self.lane_with("claude", ["--permission-mode=acceptEdits"]), "agent")
+        # claude documents only the separate form — a glued =value is not vouched for
+        self.assertEqual(self.lane_with("claude", ["--permission-mode=acceptEdits"]), "requested")
         self.assertEqual(self.lane_with("claude", ["--permission-mode", "bogus"]), "requested")
         self.assertEqual(self.lane_with("claude", ["--permission-mode=bogus"]), "requested")
         self.assertEqual(self.lane_with("claude", ["--permission-mode"]), "requested")
@@ -236,13 +252,18 @@ class PermissionFlagTable(unittest.TestCase):
 
     def test_grok_and_omp(self):
         self.assertEqual(self.lane_with("grok", ["--permission-mode", "auto"]), "agent")
+        # grok's parser is clap — the --flag=value spelling reads the same
+        self.assertEqual(self.lane_with("grok", ["--permission-mode=auto"]), "agent")
         self.assertEqual(self.lane_with("grok", ["--permission-mode", "bogus"]), "requested")
         self.assertEqual(self.lane_with("omp", ["--approval-mode", "always-ask"]), "agent")
+        self.assertEqual(self.lane_with("omp", ["--approval-mode=always-ask"]), "requested")
         self.assertEqual(self.lane_with("omp", ["--approval-mode", "bogus"]), "requested")
         self.assertEqual(self.lane_with("omp", ["--approval-mode", "yolo"]), "")
 
     def test_pi_tools(self):
         self.assertEqual(self.lane_with("pi", ["--tools", "read,shell"]), "agent")
+        # pi's parser files --tools=read under unknown flags; only the separate form reads
+        self.assertEqual(self.lane_with("pi", ["--tools=read,shell"]), "requested")
         self.assertEqual(self.lane_with("pi", ["--tools", "read, write"]), "requested")
         self.assertEqual(self.lane_with("pi", ["--tools", ""]), "requested")
         self.assertEqual(self.lane_with("pi", ["--verbose"]), "requested")
@@ -261,11 +282,13 @@ class WrapperRows(unittest.TestCase):
         self.h = {"id": "lob", "kind": "pi", "command": "/usr/local/libexec/lob",
                   "lane": "green", "add_dir_flag": "--dir"}
 
-    def test_wrapper_lane_is_requested(self):
-        for lane in ("green", "yellow", "red"):
+    def test_wrapper_lane_class(self):
+        # the row's own lane appends argv the script may ignore: requested.
+        # A lane that appended nothing asks for nothing: no limit, per docs.
+        for lane, want in (("green", "requested"), ("yellow", ""), ("red", "")):
             with self.subTest(lane=lane):
                 self.assertEqual(cls(self.cat, self.h, "lane", spec("lob", lane=lane), self.root),
-                                 "requested")
+                                 want)
 
     def test_wrapper_dirs_and_allow_are_requested(self):
         self.assertEqual(cls(self.cat, self.h, "dirs", spec("lob", dirs=["/tmp"]), self.root),

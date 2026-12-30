@@ -56,7 +56,7 @@ The table below documents every key accepted within a `[[harness]]` block. Groun
 | `nono_profile` | string | `""` | Absolute path to a root-owned `nono` JSON sandbox profile. Cowbell wraps execution with `nono run --profile <profile>`. | `(verified: cowbell.py:2514, 2525, 2563-2574)` |
 | `nono_proxy_port` | integer | *none* | Loopback TCP port (1024–65535) passed via `--proxy-port` to the `nono` isolation wrapper. Requires `nono_profile`. *Undocumented in seed.* | `(verified: cowbell.py:2525, 2531-2534, 2572-2574)` |
 | `cwd` | string | `""` | Absolute directory in which the harness must start when combined with `unix_user`. `nono`'s `--allow-cwd` flag grants access to this specific folder rather than the caller's directory. | `(verified: cowbell.py:2569-2571)` |
-| `enforce` | table | `{}` | Per-row override of the launch sheet's limit-enforcement class: `enforce = {lane = "agent"}`. Keys are the limit rows (`lane`, `allow`, `deny`, `dirs`, `runs_as`); values are `"os"`, `"agent"`, or `"requested"`. An override may only *lower* the computed class — a row can disclaim protection, never claim it; `catalog --check` warns on unknown classes and raise attempts. *Undocumented in seed.* | `(verified: cowbell.py:6241-6263, 4608-4626)` |
+| `enforce` | table | `{}` | Per-row override of the launch sheet's limit-enforcement class: `enforce = {lane = "agent"}`. Keys are the limit rows (`lane`, `allow`, `deny`, `dirs`, `runs_as`); values are `"os"`, `"agent"`, or `"requested"`. An override may only *lower* the computed class — a row can disclaim protection, never claim it; `catalog --check` warns on unknown classes and raise attempts. *Undocumented in seed.* | `(verified: cowbell.py:6545-6558, 4640-4659)` |
 
 ---
 
