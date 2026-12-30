@@ -216,7 +216,7 @@ class PythonVersionTrap(unittest.TestCase):
             "    exec(compile(src, 'cowbell.py', 'exec'), ns)\n"
             "except SystemExit as e:\n"
             "  import sys as _s\n"
-            "  _s.stderr.write(getattr(e, 'args', [''])[0] if e.args else '')\n"
+            "  _s.stderr.write(e.code if isinstance(e.code, str) else '')\n"
             "  _s.exit(e.code if isinstance(e.code, int) else 1)\n"
         )
         proc = subprocess.run(
