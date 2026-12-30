@@ -344,6 +344,18 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   allow/deny, extra dirs, seat file, inline `system_prompt`, grok `claim_flag`,
   then the resume spec and passthrough `extra` (verified: `cowbell.py`
   `build_argv()`, `effort_argv()`, `dirs_argv()`, `claim_argv()`).
+- `lane_caveat(h, argv)` reads the built argv for a one-line caveat to show
+  beside the command: on a codex-kind harness a `--sandbox`/`-s` flag or a `-c`
+  `sandbox_mode=…` override says "codex permission profiles are ignored"
+  (profiles do not compose with the older sandbox settings —
+  learn.chatgpt.com/docs/permissions, 2026-12-30), and `danger-full-access`,
+  `--yolo` or the bypass flag says "codex runs with no sandbox". A flag sets
+  codex's `sandbox_mode_override`, which resolves as
+  `sandbox_mode_override.or(self.sandbox_mode)`, so a flag outranks `-c`
+  `sandbox_mode` wherever they sit (codex-rs `derive_permission_profile`). The
+  scan stops at `--`, matches whole argv words only, and an unreadable or
+  unknown mode says nothing rather than imply a sandbox that may not be there
+  (verified: `cowbell.py` `lane_caveat()`, `harnesses.toml` `[lanes.codex]`).
 - `shell_join` refuses control characters rather than quoting them (verified:
   `cowbell.py` `shell_join()`, `CONTROL`).
 - `gate` runs the trust `match` verdict before `new`: `blocked` refuses,

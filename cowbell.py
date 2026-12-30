@@ -5346,6 +5346,96 @@ def harness_lane(h: dict, cat: dict) -> str:
     return cat.get("defaults", {}).get("lane", "yellow") or ""
 
 
+def _codex_sandbox_effect(mode: str) -> str:
+    """`danger-full-access` removes the sandbox; a mode that still walls the agent is
+    "sandboxed"; an empty or unrecognized mode is "" — never imply a sandbox that
+    may not be there."""
+    m = mode.strip()
+    if m == "danger-full-access":
+        return "nosandbox"
+    if m in ("read-only", "workspace-write"):
+        return "sandboxed"
+    return ""
+
+
+def _codex_config_sandbox(pair: str) -> str | None:
+    """The sandbox effect of a `-c`/`--config` `key=value` override — only a top-level
+    `sandbox_mode` counts for the profile caveat — or None when the pair sets
+    another key."""
+    key, sep, val = pair.partition("=")
+    if not sep or key.strip().strip("\"'") != "sandbox_mode":
+        return None
+    return _codex_sandbox_effect(val.strip().strip("\"'"))
+
+
+def lane_caveat(h: dict, argv: list[str]) -> str:
+    """A one-line caveat implied by the agent-side argv, "" when there is nothing to say.
+
+    Codex permission profiles (`default_permissions`) do not compose with the older
+    sandbox settings: a `--sandbox` flag — or `sandbox_mode` in any loaded config,
+    including a `-c`/`--config` override — makes codex ignore the profile entirely.
+    A flag sets `sandbox_mode_override`, which codex resolves as
+    `sandbox_mode_override.or(self.sandbox_mode)`, so a flag outranks `-c`
+    `sandbox_mode` wherever they sit in argv (codex-rs `derive_permission_profile`);
+    `--yolo` and the bypass flag stand as a `danger-full-access` override on
+    presence alone. Decided from the argv cowbell is about to pass, so a wrapper's
+    own baked-in flags stay invisible; words after `--` are positional, not
+    options, and flag words match whole argv entries only. An unreadable or
+    unknown mode says nothing rather than imply a sandbox that may not be there.
+    """
+    if h.get("kind") != "codex":
+        return ""
+    bypass = False           # --yolo / the bypass flag removes the sandbox on presence
+    flag: str | None = None  # the last --sandbox/-s effect; "" = the mode never read
+    cfg: str | None = None   # the last -c/--config sandbox_mode effect
+    args = [str(a) for a in argv or []]
+    i = 0
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if w == "--":
+            break
+        if w in ("--dangerously-bypass-approvals-and-sandbox", "--yolo"):
+            bypass = True
+            continue
+        if w in ("--sandbox", "-s"):
+            flag = ""
+            if i < len(args) and not args[i].startswith("-"):
+                flag = _codex_sandbox_effect(args[i])
+                i += 1
+            continue
+        if w.startswith("--sandbox="):
+            flag = _codex_sandbox_effect(w.split("=", 1)[1])
+            continue
+        if w.startswith("-s") and not w.startswith("--"):
+            flag = _codex_sandbox_effect(w[3:] if w.startswith("-s=") else w[2:])
+            continue
+        if w in ("-c", "--config"):
+            if i < len(args) and not args[i].startswith("-"):
+                got = _codex_config_sandbox(args[i])
+                if got is not None:
+                    cfg = got
+                i += 1
+        elif w.startswith("--config="):
+            got = _codex_config_sandbox(w.split("=", 1)[1])
+            if got is not None:
+                cfg = got
+        elif w.startswith("-c") and not w.startswith("--"):
+            pair = w[3:] if w.startswith("-c=") else w[2:]
+            got = _codex_config_sandbox(pair)
+            if got is not None:
+                cfg = got
+    if bypass or flag == "nosandbox":
+        return "codex runs with no sandbox"
+    if flag is not None:  # a flag sets sandbox_mode_override: -c cannot reach it
+        return "codex permission profiles are ignored" if flag == "sandboxed" else ""
+    if cfg == "nosandbox":
+        return "codex runs with no sandbox"
+    if cfg == "sandboxed":
+        return "codex permission profiles are ignored"
+    return ""
+
+
 def harness_tools(h: dict) -> tuple[str, str]:
     return (h.get("tools_allow") or "", h.get("tools_deny") or "")
 
