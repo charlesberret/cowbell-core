@@ -131,13 +131,17 @@ class LaneClasses(unittest.TestCase):
 
     def test_allow_deny_dirs(self):
         h = hm.harness_by_id(self.cat, "claude")
-        self.assertEqual(cls(self.cat, h, "allow", spec("claude", allow="Read")), "agent")
+        # --allowedTools skips prompts for Read and leaves every other tool: no limit
+        for hid in ("claude", "grok"):
+            self.assertEqual(cls(self.cat, hm.harness_by_id(self.cat, hid), "allow", spec(hid, allow="Read")), "")
+        omp = hm.harness_by_id(self.cat, "omp")
+        self.assertEqual(cls(self.cat, omp, "allow", spec("omp", allow="read")), "agent")
         self.assertEqual(cls(self.cat, h, "deny", spec("claude", deny="Bash")), "agent")
         self.assertEqual(cls(self.cat, h, "allow", spec("claude")), "")
         no_flag = dict(h); no_flag.pop("tools_allow_flag", None)
         self.assertEqual(cls(self.cat, no_flag, "allow", spec("claude", allow="Read")), "requested")
-        self.assertEqual(cls(self.cat, h, "dirs", spec("claude", dirs=["/tmp"])), "agent")
-        self.assertEqual(cls(self.cat, h, "dirs", spec("claude")), "")
+        for hid in ("claude", "codex", "grok", "omp", "agy"):  # --add-dir grants; it limits nothing
+            self.assertEqual(cls(self.cat, hm.harness_by_id(self.cat, hid), "dirs", spec(hid, dirs=["/tmp"])), "")
 
 
 class ExtraArgvDecides(unittest.TestCase):
@@ -290,9 +294,7 @@ class WrapperRows(unittest.TestCase):
                 self.assertEqual(cls(self.cat, self.h, "lane", spec("lob", lane=lane), self.root),
                                  want)
 
-    def test_wrapper_dirs_and_allow_are_requested(self):
-        self.assertEqual(cls(self.cat, self.h, "dirs", spec("lob", dirs=["/tmp"]), self.root),
-                         "requested")
+    def test_wrapper_allow_is_requested(self):
         self.assertEqual(cls(self.cat, self.h, "allow", spec("lob", allow="read"), self.root),
                          "requested")
 
@@ -458,13 +460,13 @@ class SheetTags(unittest.TestCase):
             self.assertTrue(all(len(ln) <= cols or ln.startswith("  ") for ln in body),
                             body)
             body, _, _, _ = self.body("codex", "yellow", cols)
-            self.assertIn("     permissions    yellow · os", body)
+            self.assertIn("     permissions    yellow · os unless approved", body)
             body, _, _, _ = self.body("claude", "red", cols)
             self.assertIn("     permissions    red · no limit", body)
 
     def test_dirs_and_wrapper_tags(self):
         body, _, _, _ = self.body("claude", "yellow", 56, dirs=["/tmp"])
-        self.assertIn("     also in        /tmp · agent", body)
+        self.assertIn("     also in        /tmp", body)
         cat = {**self.cat, "harness": [{"id": "lob", "kind": "pi",
                                         "command": "/x/lob", "lane": "green"}]}
         body, _, _, _ = hm.sheet_body(cat, cat["harness"][0],

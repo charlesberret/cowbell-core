@@ -5815,6 +5815,20 @@ def lane_caveat(h: dict, argv: list[str]) -> str:
             "sandboxed": "codex permission profiles are ignored"}.get(_codex_sandbox_state(argv), "")
 
 
+def codex_notes(h: dict, argv: list[str], dirs: bool, walled: bool) -> list[str]:
+    """What else a codex launch does that its rows would hide. Codex drops --add-dir in
+    read-only ("Ignoring --add-dir", codex-rs tui/src/additional_dirs.rs), and its own
+    sandbox may not start inside a nono wall."""
+    if h.get("kind") != "codex" or _codex_sandbox_state(argv) != "sandboxed":
+        return []
+    out = []
+    if dirs and _last_flag_value(argv, "--sandbox") == "read-only":
+        out.append("codex ignores extra folders in read-only")
+    if walled:
+        out.append("codex's own sandbox may fail inside this wall")
+    return out
+
+
 def harness_tools(h: dict) -> tuple[str, str]:
     return (h.get("tools_allow") or "", h.get("tools_deny") or "")
 
@@ -6044,7 +6058,7 @@ def harness_edit_rows(cat: dict, h: dict) -> list[tuple[str, str]]:
         ("models", _edit_row("models", ", ".join(models))),
         ("default", _edit_row("default model", models[0] if models else "")),
         ("permissions", _edit_row("permissions", lane, val_color=lane_c)),
-        ("allow", _edit_row("tools allow", h.get("tools_allow") or "")),
+        ("allow", _edit_row("pre-approved" if preapproves(h) else "tools allow", h.get("tools_allow") or "")),
         ("deny", _edit_row("tools deny", h.get("tools_deny") or "")),
         ("provider", _edit_row("provider", h.get("provider") or "")),
         ("cycle", _edit_row("model cycle", " ".join(h.get("cycle_flag") or []))),
@@ -6163,7 +6177,7 @@ def _edit_harness_field(cat: dict, h: dict, key: str) -> bool:
         return True
     if key == "allow":
         cur = h.get("tools_allow") or ""
-        val = _preset_choice("tools allow", list(_KIND_ALLOW.get(h.get("kind") or "", [])), cur, intro=intro)
+        val = _preset_choice("pre-approved" if preapproves(h) else "tools allow", list(_KIND_ALLOW.get(h.get("kind") or "", [])), cur, intro=intro)
         if val is None or val == cur:
             return False
         if val:
@@ -6600,19 +6614,32 @@ def command_words(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "
 
 # Limit-enforcement classes: who actually holds a limit the sheet shows.
 #   os        — the kernel holds it: a real drop to another unix account, a nono
-#               wall, codex --sandbox read-only/workspace-write.
+#               wall, codex --sandbox read-only/workspace-write (for the
+#               commands codex runs, until the user approves one to leave it:
+#               the sheet says "os unless approved").
 #   agent     — only the launched program's own code honours it: a permission
 #               flag cowbell recognizes carrying a value it knows is not a
-#               bypass; tool allow/deny flags and --add-dir.
+#               bypass; a flag that removes tools (--tools, a deny flag).
 #   requested — merely asked for: the agent has no flag for it, a wrapper
 #               script may ignore the appended argv, or the argv carries no
 #               permission flag whose value cowbell can vouch for.
-#   ""        — the row sets no limit; a bypass lane shows "no limit" wording,
+#   ""        — the row sets no limit: --add-dir and claude's --allowedTools
+#               grant something, so their rows carry no class; a bypass lane shows "no limit" wording,
 #               never a class that sounds protective.
 # Unknown kinds and hand-edited argv fall to the weaker class, never up to os.
 ENFORCE_CLASSES = ("requested", "agent", "os")
 _CLASS_RANK = {"": 0, "requested": 1, "agent": 2, "os": 3}
-LIMIT_ROWS = ("lane", "allow", "deny", "dirs", "runs_as")
+LIMIT_ROWS = ("lane", "allow", "deny", "runs_as")
+
+# Flags that let the named tools run without asking and leave every other tool in place:
+# "To restrict which tools are available, use --tools instead" (Claude Code CLI reference).
+# grok documents --allowedTools as an alias of Claude Code's flag.
+_PREAPPROVE_FLAGS = ("--allowedTools", "--allowed-tools")
+
+
+def preapproves(h: dict) -> bool:
+    """This harness's allow flag skips prompts for the named tools; it removes none."""
+    return not is_wrapper(h) and h.get("tools_allow_flag") in _PREAPPROVE_FLAGS
 
 # Lane argv words meaning "no prompts, no wall" — alone, or as the value of a
 # --flag=value pair (codex -c sandbox_mode=danger-full-access).
@@ -6817,16 +6844,11 @@ def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) ->
         val = spec.allow if key == "allow" else spec.deny
         if not val:
             return ""
-        # a bypass launch limits nothing the allow or dirs rows name; deny still binds
-        if key == "allow" and _spec_is_bypass(cat, h, spec):
+        # a pre-approval is no limit, and a bypass launch limits nothing the allow row
+        # names; deny still binds
+        if key == "allow" and (preapproves(h) or _spec_is_bypass(cat, h, spec)):
             return ""
         return "requested" if is_wrapper(h) or not h.get(f"tools_{key}_flag") else "agent"
-    if key == "dirs":
-        if not spec.dirs:
-            return ""
-        if _spec_is_bypass(cat, h, spec):
-            return ""
-        return "requested" if is_wrapper(h) or not h.get("add_dir_flag") else "agent"
     if key == "runs_as":
         return _runs_as_class(cat, h, root)
     return ""
@@ -6834,7 +6856,7 @@ def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) ->
 
 # Rows a word after `--` can silently re-set: a dash-word there means cowbell
 # vouches for nothing it could change.
-_FLAG_ROWS = ("lane", "allow", "deny", "dirs")
+_FLAG_ROWS = ("lane", "allow", "deny")
 
 
 def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
@@ -6848,7 +6870,7 @@ def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str)
         if isinstance(want, str) and want in ENFORCE_CLASSES and _CLASS_RANK[want] < _CLASS_RANK[cls]:
             cls = want
     # A word after `--` that reads as a flag could re-set any of these rows; a plain word can
-    # still join a list flag just before it (claude --add-dir /a /b, --allowedTools Read Bash).
+    # still join a list flag just before it (claude --disallowedTools Bash Read).
     extra = [str(w) for w in spec.extra or []]
     if key in _FLAG_ROWS and _CLASS_RANK[cls] > _CLASS_RANK["requested"] and \
             (any(w.startswith("-") for w in extra) or (extra and key != "lane")):
@@ -6865,6 +6887,8 @@ def _limit_tag(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str
     cls = limit_enforcement(cat, h, key, spec, root)
     if not cls:
         return "no limit" if key == "lane" and (spec.lane or "") else ""
+    if key == "lane" and cls == "os":
+        return "os unless approved"  # codex can ask to run a command outside its sandbox
     return cls
 
 
@@ -6886,7 +6910,8 @@ def sheet_fields(cat: dict, h: dict, spec: LaunchSpec, root: str,
     if not is_wrapper(h) or h.get("lane"):
         rows.append(("lane", "permissions", spec.lane or "agent default", spec.lane != d.lane))
     if h.get("tools_allow_flag") and not is_wrapper(h):
-        rows.append(("allow", "tools allow", spec.allow or "all", spec.allow != d.allow))
+        label, empty = ("pre-approved", "none") if preapproves(h) else ("tools allow", "all")
+        rows.append(("allow", label, spec.allow or empty, spec.allow != d.allow))
     if h.get("tools_deny_flag") and not is_wrapper(h):
         rows.append(("deny", "tools deny", spec.deny or "none", spec.deny != d.deny))
     if h.get("add_dir_flag"):
@@ -6950,8 +6975,10 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
         # the agent-side command, never the confined one: `nono run … --` and
         # `agent-run … --` put a `--` before the flags the caveat scans
         note = lane_caveat(h, _agent_command(cat, h, spec, mode)[0])
-        if note:
-            cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(note, max(12, cols - 6)), FAINT)}")
+        for n in [note] + codex_notes(h, _agent_command(cat, h, spec, mode)[0], bool(spec.dirs),
+                                      bool(_runs_as_target(cat, h, root)["prof"])):
+            if n:
+                cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(n, max(12, cols - 6)), FAINT)}")
     except SystemExit as e:
         cmd = [f"  {paint(str(e), RED)}"]
     return body, rows, keys, cmd
@@ -7043,7 +7070,8 @@ def sheet_edit(cat: dict, h: dict, spec: LaunchSpec, key_: str, root: str, taken
             if j is not None:
                 spec.lane = LANES[j]
         elif key_ == "allow":
-            spec.allow = ask("  tools allow (empty = all): ", spec.allow)
+            spec.allow = ask("  tools that run without asking (empty = none): " if preapproves(h)
+                             else "  tools allow (empty = all): ", spec.allow)
         elif key_ == "deny":
             spec.deny = ask("  tools deny (empty = none): ", spec.deny)
         elif key_ == "dirs":

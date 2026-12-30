@@ -371,7 +371,9 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   caveat is not evidence of a sandbox — config.toml and `--profile` are never
   read, `-c` keys are trimmed but never unquoted, the scan stops at `--`, and
   an unreadable or unknown mode says nothing (verified: `cowbell.py`
-  `lane_caveat()`, `harnesses.toml` `[lanes.codex]`).
+  `lane_caveat()`, `harnesses.toml` `[lanes.codex]`). `codex_notes()` adds
+  two more lines: read-only drops `--add-dir`, and codex's own sandbox may
+  not start inside a nono wall.
 - `shell_join` refuses control characters rather than quoting them (verified:
   `cowbell.py` `shell_join()`, `CONTROL`).
 - `gate` runs the trust `match` verdict before `new`: `blocked` refuses,
@@ -446,7 +448,11 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   herdr shows cowbell its session id. It does not notice: a `nono_profile`'s
   contents changed at the same path, a door or wrapper script's contents or
   its own private sandbox, `nono_proxy_port` and `--allow-cwd` changes, and
-  the lane's flags, which come from today's catalog.
+  the lane's flags, which come from today's catalog. Nor does it cover a
+  session herdr itself restarts, for instance after its server restarts:
+  herdr runs the agent's own resume command, without cowbell's account, wall
+  or lane flags, and `cowbell enter` then attaches to the running session
+  without checking the record.
 - DRAFT — needs maintainer check: what `agent-run`, `nono`, and a "door" command
   actually enforce — they are external binaries; this tree only verifies how
   cowbell invokes them.

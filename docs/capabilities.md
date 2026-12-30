@@ -40,7 +40,8 @@ judgements rest on the flags cowbell passes and each vendor's documentation
   the level goes), then how many `efforts` levels the sheet offers, or `typed`
   when the field takes free text.
 - **Tools allow / deny** — `tools_allow_flag` / `tools_deny_flag`: the flag
-  extra allowed or denied tools are passed with.
+  extra allowed or denied tools are passed with. `--tools` leaves the agent
+  only the tools it names; `--allowedTools` only stops it asking for them.
 - **Other directories** — `add_dir_flag`, passed once per extra directory the
   agent may also work in.
 - **Lanes g·y·r** — the green / yellow / red permission presets, in that
@@ -64,22 +65,31 @@ judgements rest on the flags cowbell passes and each vendor's documentation
   agent, hold the line, and even a bypass lane stays inside it. So is
   Codex's own sandbox: `--sandbox read-only` and `--sandbox workspace-write`
   make Codex apply an operating-system sandbox to the commands it runs —
-  the class covers those commands. Two caveats, both OpenAI-documented: an
+  the class covers those commands, and the sheet writes it as
+  `os unless approved`. Two caveats, both OpenAI-documented: an
   approved request can run outside the sandbox (with `on-request` approval,
   Codex asks when a command needs to go beyond the boundary and an approval
   lets it), and passing `--sandbox` makes Codex ignore its permission
   profiles — except managed `allowed_permission_profiles`, which makes
-  Codex use permission profiles even then.
+  Codex use permission profiles even then. Inside a nono wall Codex's own
+  sandbox may fail to start; the sheet says so.
 - **agent** — the agent's own code honours it, inside the agent's own
   process: permission modes (`--permission-mode acceptEdits`), tool sets
   (`pi --tools`), approval tiers (`omp --approval-mode write`). cowbell
-  passes the flag; only the agent's permission system stands behind it.
+  passes the flag; only the agent's permission system stands behind it. A
+  deny flag, and an allow flag that removes every other tool (`--tools`),
+  are `agent` too.
 - **requested** — cowbell cannot show that anything holds it, on a lane
   that asks the agent for something: a `command` wrapper script that may
   ignore the appended flag; `wall = "door"` on a harness, because the
   command raises its own wall and cowbell does not verify it — a door is
   not os. On a bypass or empty lane a door or a wrapper changes nothing:
   the lane asked for no limit, and `no-limit` is what it stays.
+- **no class** — a row that grants something limits nothing, so it carries
+  none of these words. `--add-dir` gives the agent another folder (Codex
+  ignores it in `read-only`, and the sheet says so). `--allowedTools`, on
+  Claude Code and Grok, lets the named tools run without asking and leaves
+  every other tool in place, so the sheet calls that row `pre-approved`.
 - **no-limit** — a bypass lane, or a lane that asks the agent for nothing
   (pi's `red = []`), is no limit at all and gets none of the three words:
   `--permission-mode bypassPermissions`, `--always-approve`,
@@ -107,7 +117,8 @@ One vendor source per lane-bearing kind; the class judgement for each lane
 was read from the flag's entry there.
 
 - `claude` — `--permission-mode` (`plan`, `acceptEdits`,
-  `bypassPermissions`): [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
+  `bypassPermissions`), `--allowedTools` and `--disallowedTools`:
+  [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
 - `codex` — `--sandbox` (`read-only`, `workspace-write`,
   `danger-full-access`) and `--dangerously-bypass-approvals-and-sandbox`:
   [Codex command line options](https://learn.chatgpt.com/docs/developer-commands?surface=cli);
@@ -115,7 +126,9 @@ was read from the flag's entry there.
   permission profiles and the managed `allowed_permission_profiles`
   exception: [Permissions](https://learn.chatgpt.com/docs/permissions).
 - `grok` — `--permission-mode` (`plan`, `acceptEdits`, …) and
-  `--always-approve`: [grok-build shell README](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/README.md).
+  `--always-approve`: [grok-build shell README](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/README.md);
+  `--allowedTools` as an alias of Claude Code's flag:
+  [Grok CLI reference](https://docs.x.ai/build/cli/reference).
 - `pi` — `--tools`: [pi command line](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md).
 - `omp` — `--approval-mode` (`always-ask`, `write`, `yolo`): [oh-my-pi CLI
   reference](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md).

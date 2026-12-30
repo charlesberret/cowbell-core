@@ -130,9 +130,12 @@ class ExtraDashWords(unittest.TestCase):
         claude = hm.harness_by_id(self.cat, "claude")
         sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"],
                   extra=["--permission-mode", "acceptEdits"])
-        for key in ("lane", "allow", "deny", "dirs"):
+        for key in ("lane", "deny"):
             with self.subTest(key=key):
                 self.assertEqual(cls(self.cat, claude, key, sp, self.root), "requested")
+        omp = hm.harness_by_id(self.cat, "omp")  # an allow flag that does limit
+        self.assertEqual(cls(self.cat, omp, "allow", spec("omp", lane="green", allow="read", extra=["--x"]),
+                             self.root), "requested")
 
     def test_runs_as_is_not_a_flag_row(self):
         h = {**hm.harness_by_id(self.cat, "claude"), "unix_user": EXISTING_OTHER,
@@ -457,7 +460,7 @@ class JoinedReview(unittest.TestCase):
         h = hm.harness_by_id(self.cat, "claude")
         sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"], extra=["/"])
         got = {k: hm.limit_enforcement(self.cat, h, k, sp, self.root) for k in ("lane", "allow", "deny", "dirs")}
-        self.assertEqual(got, {"lane": "agent", "allow": "requested", "deny": "requested", "dirs": "requested"})
+        self.assertEqual(got, {"lane": "agent", "allow": "", "deny": "requested", "dirs": ""})
 
     def test_dirs_claim_nothing_on_a_codex_lane_with_no_sandbox(self):
         for words in (["-sdanger-full-access"], ["-c", 'sandbox_mode="danger-full-access"'],
@@ -481,6 +484,55 @@ class JoinedReview(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "not a session boundary file"):
                 hm.cmd_new(hm.Ctx(cwd=self.root, live=hm.LiveSource()), self.cat, "claude",
                            root=self.root, dry_run=True)
+
+
+class GrilledRows(unittest.TestCase):
+    """Rows that read as limits and were not."""
+
+    def setUp(self):
+        self.cat = load_seed()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, self.root)
+
+    def sheet(self, hid, cat=None, **kw):
+        cat = cat or self.cat
+        body, _, _, cmd = hm.sheet_body(cat, hm.harness_by_id(cat, hid), spec(hid, name="n", **kw), self.root, cols=80)
+        return [hm.ANSI_RE.sub("", x) for x in body], "\n".join(hm.ANSI_RE.sub("", x) for x in cmd)
+
+    def row(self, body, label):
+        return next(x for x in body if x.startswith("     " + label))
+
+    def test_a_pre_approval_is_not_shown_as_a_tool_limit(self):
+        for hid in ("claude", "grok"):
+            body, _ = self.sheet(hid, lane="yellow", allow="Read")
+            self.assertEqual(self.row(body, "pre-approved").split(), ["pre-approved", "Read"])
+            self.assertFalse([x for x in body if "tools allow" in x])
+            self.assertIn("none", self.row(self.sheet(hid, lane="yellow")[0], "pre-approved"))
+        body, _ = self.sheet("omp", lane="yellow", allow="read")
+        self.assertTrue(self.row(body, "tools allow").endswith("read · agent"))
+
+    def test_an_extra_folder_carries_no_protection_word(self):
+        for hid in ("claude", "codex"):
+            self.assertEqual(self.row(self.sheet(hid, lane="yellow", dirs=["/tmp"])[0], "also in").split()[-1], "/tmp")
+
+    def test_codex_says_its_sandbox_ends_at_an_approval(self):
+        for lane in ("green", "yellow"):
+            self.assertTrue(self.row(self.sheet("codex", lane=lane)[0], "permissions").endswith("os unless approved"))
+
+    def test_codex_read_only_says_it_drops_the_extra_folder(self):
+        words = "codex ignores extra folders in read-only"
+        self.assertIn(words, self.sheet("codex", lane="green", dirs=["/tmp"])[1])
+        self.assertNotIn(words, self.sheet("codex", lane="yellow", dirs=["/tmp"])[1])
+        self.assertNotIn(words, self.sheet("codex", lane="green")[1])
+
+    def test_a_walled_codex_says_its_own_sandbox_may_fail(self):
+        words = "own sandbox may fail inside this wall"
+        rows = [{**h, "nono_profile": "/p.json", "unix_user": "nobody"} if h["id"] == "codex" else h
+                for h in self.cat["harness"]]
+        with mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd):
+            self.assertIn(words, self.sheet("codex", {**self.cat, "harness": rows}, lane="yellow")[1])
+            self.assertNotIn(words, self.sheet("codex", {**self.cat, "harness": rows}, lane="red")[1])
+            self.assertNotIn(words, self.sheet("codex", lane="yellow")[1])
 
 
 class UnknownBypassFlag(unittest.TestCase):
