@@ -2,7 +2,18 @@
 
 Type `cowbell` in a directory to launch or re-launch a coding agent there with the settings you choose: model, effort, permissions, tools, other directories. You see the exact command before it runs. The same list shows who is already working here and which sessions can resume. (verified: cowbell.py:4-9, 3969-3982, 5661-5729)
 
-cowbell is for people who run several coding-agent CLIs (Claude Code, Codex, Grok and similar) across many folders and want to see and reach them by place. The choices are **Resume** or **New Session**, with an **Active** census of who is already working here. Active is every coding agent whose working directory is this one or below it. You can see them. You cannot take them over from this list. Resume is the sessions cowbell can pick up again. New Session is the agents in your catalog that are installed and allowed here, most used here first. (verified: cowbell.py:1600, 1823-1826, 1832-1835, 1952-1956, 6251)
+## Install
+
+```bash
+pipx install git+https://github.com/charlesberret/cowbell-core
+# pipx install cowbell    # after the PyPI name cowbell is reserved
+```
+
+**Requires Python 3.11 or newer.** macOS ships `/usr/bin/python3` at 3.9, which is too old; use pipx (it picks a suitable Python), `brew install python`, or `uv python install 3.12`. Runs on macOS and Linux.
+
+MIT licensed — see [LICENSE](LICENSE).
+
+Other ways to install, and the optional icon font, are under [More ways to install](#more-ways-to-install).
 
 ```
   ~/code/projects/acme                         g widen to projects · 4 running  (verified: cowbell.py:2067)
@@ -23,6 +34,8 @@ cowbell is for people who run several coding-agent CLIs (Claude Code, Codex, Gro
 
   ⏎ open   n new   + add   a adopt   g widen   o shape   r rename   esc  (verified: cowbell.py:5481-5496)
 ```
+
+cowbell is for people who run several coding-agent CLIs (Claude Code, Codex, Grok and similar) across many folders and want to see and reach them by place. The choices are **Resume** or **New Session**, with an **Active** census of who is already working here. Active is every coding agent whose working directory is this one or below it. You can see them. You cannot take them over from this list. Resume is the sessions cowbell can pick up again. New Session is the agents in your catalog that are installed and allowed here, most used here first. (verified: cowbell.py:1600, 1823-1826, 1832-1835, 1952-1956, 6251)
 
 `o` on a row, or `n`, opens the **launch sheet** for that agent: every setting it takes, the account it runs as, and the command that will run. Here it is at the width of the herdr popup, with model, effort and permissions changed from the defaults: (verified: cowbell.py:5919-5933, 6267-6273, 5661-5686)
 
@@ -50,7 +63,7 @@ It is mouse-first: click or arrow to a row, Enter or the ⏎ button to open it, 
 
 Cowbell is the standalone engine: running `cowbell` directly in any terminal provides the full interactive picker, session resumption, launch sheets, and harness catalog without requiring Herdr. The companion plugin `herdr-cowbell` embeds this engine inside Herdr workspaces, binding the picker to `prefix+c` as a popup and adding workspace-aware actions like `adopt`, `stop`, and `import-seats`. Both standalone CLI invocations and the Herdr plugin share the exact same configuration catalog and session roster (`~/.config/cowbell` and `~/.local/state/cowbell`), so agents started in a bare terminal seamlessly surface and resume inside Herdr workspaces. (verified: cowbell.py:30-37, 236-270)
 
-## Install
+## More ways to install
 
 cowbell is one Python file with no required dependencies (the icon font below is optional). It needs **Python 3.11 or newer**. macOS ships `/usr/bin/python3` at 3.9, which is too old; `brew install python` or `uv python install 3.12` is enough. It runs on macOS and Linux. (verified: pyproject.toml:10,14; bin/cowbell:2-18)
 
@@ -262,12 +275,17 @@ Trace lines redact before they write. `redact_argv` keeps the program's basename
 Run the test suite: (verified: .github/workflows/test.yml runs the same suite)
 
 ```bash
+git clone https://github.com/charlesberret/cowbell-core.git
+cd cowbell-core
 python3 -m unittest discover -s tests -v
+./scripts/public-surface-scan.sh
 ```
+
+From a clone, `./bin/cowbell --version` also works: the launcher follows symlinks and picks a Python 3.11 or newer for you (macOS `/usr/bin/python3` is 3.9 and must not run this module).
 
 The GitHub workflow at `.github/workflows/test.yml` runs `python3 -m unittest discover -s tests` on Python 3.11. (verified: .github/workflows/test.yml)
 
-`tests/test_pty.py` drives the menu, the prompt and the whole picker in a real pseudo-terminal. The code keeps two seams: `ctx.live`, what is running, and `ctx.launch`, where an agent opens. Every `herdr` CLI call lives in the `# --- herdr adapter` section of `cowbell.py`, and a test enforces it. (verified: tests/test_pty.py; cowbell.py:394, 2784; tests/test_cowbell.py:1137)
+`tests/test_pty.py` drives the menu, the prompt and the whole picker in a real pseudo-terminal. The code keeps two seams: `ctx.live`, what is running, and `ctx.launch`, where an agent opens. Every `herdr` CLI call lives in the `# --- herdr adapter` section of `cowbell.py`, and a test enforces it. (verified: tests/test_pty.py; cowbell.py:394, 2784; tests/test_cowbell.py:1137) See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
