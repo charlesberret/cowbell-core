@@ -1,4 +1,5 @@
 """Console entry for cowbell — checks Python before importing cowbell.py (3.11+ syntax)."""
+
 from __future__ import annotations
 
 import sys
@@ -9,10 +10,7 @@ def trap_old_python() -> None:
         return
     major, minor, micro = sys.version_info[:3]
     ver = f"{major}.{minor}.{micro}"
-    msg = (
-        f"cowbell needs Python 3.11 or newer (found {ver} at {sys.executable}). "
-        "Install with pipx or Homebrew python."
-    )
+    msg = f"cowbell needs Python 3.11 or newer (found {ver} at {sys.executable}). Install with pipx or Homebrew python."
     print(msg, file=sys.stderr)
     raise SystemExit(2)
 

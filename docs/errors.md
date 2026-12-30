@@ -283,6 +283,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Read the message, fix arguments or environment, and consult `cowbell catalog` / `cowbell sessions`. |
 | Source | `cowbell.py` |
 
+### needs Python 3.11 or newer (found {} at {})
+
+| | |
+|--|--|
+| Message | `cowbell needs Python 3.11 or newer (found {} at {}). Install with pipx or Homebrew python.` |
+| Cause | The Python that started cowbell is older than 3.11. macOS ships `/usr/bin/python3` at 3.9. |
+| Fix | Install with `pipx`, or run `brew install python`, then start cowbell again. |
+| Source | `cowbell.py`, `cowbell_boot.py` |
+
 ### no catalog at {}
 
 | | |
@@ -380,15 +389,6 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Message | `cowbell: pin/hide needs a harness id` |
 | Cause | Harness id, install, or catalog field does not match what you asked for. |
 | Fix | Run `cowbell catalog`, install the agent CLI, or adjust harness/place settings. |
-| Source | `cowbell.py` |
-
-### python >= 3.11 required (tomllib)
-
-| | |
-|--|--|
-| Message | `cowbell: python >= 3.11 required (tomllib)` |
-| Cause | Cowbell rejected the command with the message shown. |
-| Fix | Read the message, fix arguments or environment, and consult `cowbell catalog` / `cowbell sessions`. |
 | Source | `cowbell.py` |
 
 ### refused {}: sha256 {}, expected {}
