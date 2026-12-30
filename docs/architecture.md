@@ -396,13 +396,18 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   `raise_harness()`).
 - A herdr launch can run before the session id exists: the row then carries
   `pending_boundary` (`{"harness", "uid", "wall"}`) until `bind_sitting`
-  gives that row its first session id in the same pane and files it in the
-  ledger; `unbind_sitting` and a bind to another pane drop it unrecorded.
+  gives that row its first session id, in the same pane and of the launched
+  kind, and files it in the ledger; `unbind_sitting` and any other bind drop
+  it unrecorded.
   Writers for sittings cowbell did not start (`cmd_adopt`, `pin_session_name`,
-  `remember_live`) record nothing, and load_roster strips `uid`/`wall` left
-  on rows written before the move (verified: `cowbell.py` `bind_sitting()`,
-  `unbind_sitting()`, `cmd_adopt()`, `pin_session_name()`,
-  `remember_live()`, `load_roster()`).
+  `remember_live`) compute no boundary; `cmd_adopt` files the one a launch
+  left waiting in that pane. Renaming a harness renames it in the ledger
+  (verified: `cowbell.py` `bind_sitting()`, `file_pending()`,
+  `unbind_sitting()`, `cmd_adopt()`, `pin_session_name()`, `remember_live()`,
+  `rename_harness_refs()`).
+- Ledger writes take `boundaries.lock`, and a launch checks the ledger can be
+  read and written before it starts anything (verified: `cowbell.py`
+  `_boundaries_lock()`, `check_boundaries()`).
 - `cmd_enter` looks the target's session id up in the ledger, as a string. A
   session id the roster knows resolves from the roster row first — it knows
   the pane and sitting name a bare history hit does not. No record: the
@@ -419,7 +424,10 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   can write the state directory can delete or rewrite the record. Sessions
   launched before this record existed, sessions cowbell did not start, and a
   new conversation inside a running session (a new session id) carry no
-  record and resume unchecked. It does not notice: a `nono_profile`'s
+  record and resume unchecked. So do an agent started in the current terminal
+  whose session id cowbell does not choose (a harness with no
+  `session_id_flag`, and every wrapper or door), and one that exits before
+  herdr shows cowbell its session id. It does not notice: a `nono_profile`'s
   contents changed at the same path, a door or wrapper script's contents or
   its own private sandbox, `nono_proxy_port` and `--allow-cwd` changes, and
   the lane's flags, which come from today's catalog.

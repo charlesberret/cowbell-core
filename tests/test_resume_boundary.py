@@ -183,6 +183,61 @@ class LedgerFile(_Base):
         self.assertEqual(self.spy.calls, [])
 
 
+class LedgerKeeping(unittest.TestCase):
+    REC = {"harness": "walled", "uid": "lab", "wall": "/p.json"}
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        env = mock.patch.dict(os.environ, {"COWBELL_STATE_DIR": d.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.state = Path(d.name)
+
+    def test_renaming_a_harness_carries_its_records(self):
+        hm.record_boundary("s1", self.REC)
+        hm.save_roster([{"name": "a", "harness": "walled", "pending_boundary": dict(self.REC)}])
+        hm.rename_harness_refs("walled", "lab-claude")
+        self.assertEqual(hm.boundary_record("s1"), {**self.REC, "harness": "lab-claude"})
+        self.assertEqual(hm.load_roster()[0]["pending_boundary"]["harness"], "lab-claude")
+
+    def test_another_kind_in_the_pane_does_not_take_the_record(self):
+        row = {"pane_id": "w:1", "session_id": "", "kind": "codex", "pending_boundary": dict(self.REC)}
+        hm.bind_sitting(row, {"pane_id": "w:1", "session_id": "c1", "kind": "claude"})
+        self.assertIsNone(hm.boundary_record("c1"))
+
+    def test_another_session_does_not_reclaim_a_row_still_waiting_for_its_id(self):
+        row = {"name": "audit", "cwd": "/w", "kind": "claude", "harness": "walled", "pane_id": "w:1",
+               "session_id": "", "pending_boundary": dict(self.REC)}
+        rows = [row]
+        live = {"name": "claude", "cwd": "/w", "harness": "claude", "kind": "claude",
+                "session_id": "other", "pane_id": "w:2"}
+        hm.remember_live({"live": [live]}, rows)
+        self.assertEqual(row["pending_boundary"], self.REC)
+        self.assertEqual(row["session_id"], "")
+
+    def test_a_dangling_symlink_refuses(self):
+        hm.boundaries_path().symlink_to(self.state / "gone.json")
+        with self.assertRaises(SystemExit):
+            hm.boundary_record("s1")
+
+    def test_a_newer_ledger_refuses_before_anything_starts(self):
+        hm.boundaries_path().write_text(json.dumps({"schema": hm.SCHEMA + 1, "sessions": {}}))
+        h = {"id": "x", "kind": "claude", "command": sys.executable}
+        with mock.patch.object(hm.subprocess, "Popen") as popen, self.assertRaisesRegex(SystemExit, "is schema"):
+            hm.spawn_here({"harness": [h]}, h, "n", os.path.realpath(self.state), hm.Ctx(cwd=str(self.state), live=hm.LiveSource()))
+        popen.assert_not_called()
+
+    def test_concurrent_writers_lose_nothing(self):
+        import subprocess
+        code = ("import sys, cowbell as hm\n"
+                "for i in range(10): hm.record_boundary(f'{sys.argv[1]}-{i}', {'harness': 'x'})\n")
+        root = str(Path(__file__).resolve().parent.parent)
+        ps = [subprocess.Popen([sys.executable, "-c", code, n], cwd=root) for n in "abc"]
+        self.assertEqual([p.wait() for p in ps], [0, 0, 0])
+        self.assertEqual(len(hm.load_boundaries()["sessions"]), 30)
+
+
 class LedgerShape(unittest.TestCase):
     def test_a_file_that_parses_but_is_no_ledger_refuses(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"COWBELL_STATE_DIR": d}):
