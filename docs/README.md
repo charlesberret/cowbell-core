@@ -28,7 +28,7 @@ Scope: top-level `*.md` and `docs/*`. Gitignored local paths are not part of the
 | `docs/debug-trace.md` | Runbook for opt-in startup timing trace: flags (`--debug`, `COWBELL_DEBUG=1`), precedence, event reference, worked delay example, and safety guarantees. | **VERIFIED** — all event types, precedence rules, and arguments cited to `cowbell.py`. |
 | `docs/errors.md` | Catalog of user-facing error templates across CLI, catalog loader, and launch paths with causes and suggested fixes. | **VERIFIED** — enforced by `tests/test_errors_catalog.py`. |
 | `docs/catalog-fields.md` | Consolidated field reference for `[[harness]]` rows, `[lanes.*]` presets, and `[defaults]`. | **VERIFIED** — every key cited to `cowbell.py` and `harnesses.toml`. |
-| `docs/capabilities.md` | Per-harness capability matrix: what cowbell passes each seed harness (resume, model, effort, tools, extra directories, permission lanes, seat file) and the class that holds each lane preset (os / agent / requested / no-limit). | **VERIFIED** — enforced by `tests/test_capabilities_doc.py`, which re-derives every cell from `harnesses.toml` in both directions. |
+| `docs/capabilities.md` | Per-harness capability matrix: what cowbell passes each seed harness (resume, model, effort, tools, extra directories, permission lanes, seat file) and the class that holds each lane preset (os / agent / requested / no-limit). | **VERIFIED** — enforced by `tests/test_capabilities_doc.py`: every column except Preset class is re-derived from `harnesses.toml` in both directions, and the class column is a reviewed judgement pinned by the test (an exact `(kind, lane argv)` → class map; a seed lane argv missing from it fails the suite). |
 
 ## Doc gaps
 

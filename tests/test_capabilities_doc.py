@@ -14,10 +14,13 @@ The table's cell formats (the contract this file enforces):
 | Preset class g·y·r | three words: ``os`` kernel-held, ``agent`` agent-honoured,
     ``requested`` unverifiable, ``no-limit`` a bypass lane, ``—`` no preset passed
 
-The class is derived from the lane argv itself (a ``--sandbox`` value, a
-known bypass flag or mode, a known agent-honoured flag) — argv this file
-does not recognise gets ``requested``, the weaker class. The doc's claims
-about the classes are checked against this derivation, not copied.
+Every column except the last is derived from ``harnesses.toml`` by
+``expected_cells()`` below. The last column is a reviewed judgement pinned
+by this test: ``LANE_CLASS`` maps each seeded ``(kind, lane argv)`` pair to
+the class a maintainer judged it from the vendor documentation linked in
+the doc — it is not derived by rule. A seed lane argv missing from the map
+fails ``test_every_seed_lane_argv_is_classed`` until someone reads the flag
+and pins its class.
 """
 import re
 import tomllib
@@ -35,21 +38,33 @@ HEADER = [
 LANES = ("green", "yellow", "red")
 BACKTICK = re.compile(r"`([^`]*)`")
 
-# The three classes the launch sheet shows for a lane, derived from the
-# lane argv rather than asserted by the doc:
+# Reviewed judgement, pinned: a maintainer classed each seeded lane's argv
+# from the vendor documentation linked in docs/capabilities.md — nothing in
+# this map is derived by rule. A seed lane whose (kind, argv) is missing
+# here fails the suite until someone judges it.
 #   os         the kernel holds it (an account drop behind a nono wall, or
-#              a recognised --sandbox value)
+#              an operating-system sandbox on the commands the agent runs)
 #   agent      the agent's own code honours it (permission modes, tool
 #              sets, approval tiers)
 #   requested  cowbell cannot show that anything holds it
-#   no-limit   a bypass lane: no limit at all, none of the three words
+#   no-limit   the lane asks the agent for nothing (a bypass, or empty argv)
 #   —          no preset passed for that lane
-OS_SANDBOX_VALUES = {"read-only", "workspace-write"}
-AGENT_FLAGS = {"--permission-mode", "--tools", "--approval-mode"}
-BYPASS_TOKENS = {
-    "bypassPermissions", "dontAsk", "yolo", "--yolo",
-    "--always-approve", "--dangerously-bypass-approvals-and-sandbox",
-    "danger-full-access",
+LANE_CLASS = {
+    ("claude", ("--permission-mode", "plan")): "agent",
+    ("claude", ("--permission-mode", "acceptEdits")): "agent",
+    ("claude", ("--permission-mode", "bypassPermissions")): "no-limit",
+    ("codex", ("--sandbox", "read-only")): "os",
+    ("codex", ("--sandbox", "workspace-write")): "os",
+    ("codex", ("--dangerously-bypass-approvals-and-sandbox",)): "no-limit",
+    ("grok", ("--permission-mode", "plan")): "agent",
+    ("grok", ("--permission-mode", "acceptEdits")): "agent",
+    ("grok", ("--always-approve",)): "no-limit",
+    ("pi", ("--tools", "read")): "agent",
+    ("pi", ("--tools", "read,edit,write")): "agent",
+    ("pi", ()): "no-limit",
+    ("omp", ("--approval-mode", "always-ask")): "agent",
+    ("omp", ("--approval-mode", "write")): "agent",
+    ("omp", ("--approval-mode", "yolo")): "no-limit",
 }
 
 
@@ -81,33 +96,11 @@ def _lane_states(cat: dict, h: dict) -> str:
     return " ".join(out)
 
 
-def _class_from_argv(argv: list[str]) -> str:
-    """The class a lane's appended argv can claim, weakest when unrecognised."""
-    if not argv:
-        return "no-limit"  # a defined lane that asks the agent for nothing (pi's red)
-    if any(tok in BYPASS_TOKENS for tok in argv):
-        return "no-limit"
-    for i, tok in enumerate(argv[:-1]):
-        if tok == "--sandbox" and argv[i + 1] in OS_SANDBOX_VALUES:
-            return "os"  # codex puts an OS sandbox on the commands it runs
-    if any(tok in AGENT_FLAGS for tok in argv):
-        return "agent"
-    return "requested"  # unknown argv: cowbell cannot say who honours it
-
-
 def _lane_class(cat: dict, h: dict, name: str) -> str:
     lane_map = (cat.get("lanes") or {}).get(h.get("kind") or "", {})
     if name not in lane_map:
         return "—"  # the kind has no preset for this lane; nothing is passed
-    if (h.get("wall") or "") == "door":
-        return "requested"  # the command raises its own wall; cowbell does not verify it
-    if (h.get("unix_user") or "").strip():
-        return "os"  # refuses without a wall; behind nono the kernel holds it
-    if h.get("command"):  # a wrapper keeps its script's flags unless it opted in
-        if name != (h.get("lane") or ""):
-            return "—"
-        return "requested"  # the script may ignore the appended flag
-    return _class_from_argv(list(lane_map[name]))
+    return LANE_CLASS.get((h["kind"], tuple(lane_map[name])), "unjudged")
 
 
 def _lane_classes(cat: dict, h: dict) -> str:
@@ -207,6 +200,21 @@ class CapabilitiesDoc(unittest.TestCase):
             with self.subTest(harness=h["id"]):
                 self.assertIn(h["id"], by_id)
                 self.assertEqual(by_id[h["id"]], expected_cells(self.cat, h))
+
+    def test_every_seed_lane_argv_is_classed(self):
+        missing = []
+        for h in self.seed_rows:
+            lane_map = (self.cat.get("lanes") or {}).get(h["kind"], {})
+            for name in LANES:
+                if name in lane_map:
+                    key = (h["kind"], tuple(lane_map[name]))
+                    if key not in LANE_CLASS:
+                        missing.append(f"[lanes.{h['kind']}] {name} = {list(key[1])!r}")
+        self.assertEqual(
+            list(dict.fromkeys(missing)), [],
+            "seed lane argv with no pinned class — judge each one's class "
+            "(os / agent / requested / no-limit) against the vendor docs "
+            "and pin it in LANE_CLASS:\n  " + "\n  ".join(missing))
 
     def test_doc_defines_each_class_word(self):
         text = DOC_PATH.read_text()
