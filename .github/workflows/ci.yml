@@ -56,6 +56,8 @@ jobs:
       - name: installed console script matches cowbell.py and --help exits 0
         run: |
           set -eu
+          # The runner image's PIPX_HOME is not writable by this job.
+          export PIPX_HOME="$RUNNER_TEMP/pipx" PIPX_BIN_DIR="$RUNNER_TEMP/pipx-bin"
           set -- dist/*.whl
           test "$#" -eq 1
           test -f "$1"
