@@ -41,6 +41,17 @@ Stdlib only; python >= 3.11 (tomllib). The picker is raw termios/ANSI.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):
+    _v = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    print(
+        f"cowbell needs Python 3.11 or newer (found {_v} at {sys.executable}). "
+        "Install with pipx or Homebrew python.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
 import contextlib
 import datetime as _dt
 import fcntl
@@ -51,19 +62,14 @@ import shutil
 import signal
 import stat
 import subprocess
-import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-
-try:
-    import tomllib
-except ImportError:  # pragma: no cover
-    tomllib = None
 
 __version__ = "0.3.3"
 PLUGIN_ID = "herdr-cowbell"  # only to find config and state that 0.1–0.3 kept in herdr's plugin dirs
@@ -593,7 +599,7 @@ def _seed_fill_record(ids: set[str]) -> None:
 
 def fill_missing_seed_kinds(path: Path) -> None:
     """Once: splice SEED_FILL_IDS from the seed if installed(). Not on every picker tick after the marker is complete."""
-    if not path.is_file() or tomllib is None:
+    if not path.is_file():
         return
     considered = _seed_fill_considered()
     pending = [hid for hid in SEED_FILL_IDS if hid not in considered]
@@ -1042,8 +1048,6 @@ def catalog_shape_error(cat: dict) -> str | None:
 
 
 def load_catalog() -> dict:
-    if tomllib is None:
-        raise SystemExit("cowbell: python >= 3.11 required (tomllib)")
     p = catalog_path()
     if not p.exists():
         raise SystemExit(f"cowbell: no catalog at {p}")
@@ -5162,8 +5166,6 @@ def _format_harness_block(h: dict) -> str:
 
 
 def _file_schema(path: Path) -> int:
-    if tomllib is None:
-        raise SystemExit("cowbell: python >= 3.11 required (tomllib)")
     try:
         with _open_regular(path) as fh:
             data = tomllib.load(fh)
@@ -7694,6 +7696,54 @@ NEW_OPTS = frozenset({
 })
 
 
+def status_usage(file=None) -> None:
+    print("cowbell status [--json] [--place P]", file=file)
+    print("  Long registry: live agents, resume rows, and catalog harnesses here.", file=file)
+
+
+def list_usage(file=None) -> None:
+    print("cowbell list [--all]", file=file)
+    print("  Roster entries cowbell tracks (default: this working directory).", file=file)
+
+
+def catalog_usage(file=None) -> None:
+    print("cowbell catalog [--check]", file=file)
+    print("  Every harness: kind, egress, installed, trust badge.", file=file)
+    print("  --check probes declared flags against each installed CLI's help.", file=file)
+
+
+def accept_usage(file=None) -> None:
+    print("cowbell accept [id ...]", file=file)
+    print("  Run each row's `check` now and record it. Default: every row that has one.", file=file)
+
+
+def font_usage(file=None) -> None:
+    print("cowbell font [status|install]", file=file)
+    print("  status   Is the icon font here, and which marks cowbell is using.", file=file)
+    print("  install  Fetch the pinned lobe-icons.ttf (sha256 checked).", file=file)
+
+
+def enter_usage(file=None) -> None:
+    print("cowbell enter <name>", file=file)
+    print("  Focus the sitting if it is live, otherwise resume it.", file=file)
+
+
+def identity_usage(file=None) -> None:
+    print("cowbell identity stamp|sync", file=file)
+    print("  stamp  Publish $glyph for every live herdr agent pane (detector kind).", file=file)
+    print("  sync   Restamp or clear one pane from HERDR_PLUGIN_EVENT_JSON.", file=file)
+
+
+def identity_stamp_usage(file=None) -> None:
+    print("cowbell identity stamp", file=file)
+    print("  Publish $glyph for every live herdr agent pane (detector kind).", file=file)
+
+
+def identity_sync_usage(file=None) -> None:
+    print("cowbell identity sync", file=file)
+    print("  Restamp or clear one pane from HERDR_PLUGIN_EVENT_JSON.", file=file)
+
+
 def new_usage(file=None) -> None:
     print("cowbell new [harness] [options...] [-- extra...]", file=file)
     print("  --harness ID    Harness to run (or the first positional)", file=file)
@@ -7732,6 +7782,21 @@ def new_unknown_flags(opts: dict, pos: list[str]) -> list[str]:
             bad.append(f"-{k}" if len(k) == 1 else f"--{k}")
     bad += [p for p in pos if p.startswith("-")]
     return bad
+
+
+def build_parser():
+    """Argparse layout for tests and docs; mirrors user-facing subcommands."""
+    import argparse
+
+    root = argparse.ArgumentParser(prog="cowbell", add_help=False)
+    subs = root.add_subparsers(dest="_cmd")
+    for name in ("status", "new", "enter", "rename", "adopt", "list", "catalog", "accept", "reconcile", "font"):
+        subs.add_parser(name, add_help=False)
+    ident = subs.add_parser("identity", add_help=False)
+    ident_subs = ident.add_subparsers(dest="_identity_cmd")
+    ident_subs.add_parser("stamp", add_help=False)
+    ident_subs.add_parser("sync", add_help=False)
+    return root
 
 
 def take_debug(argv: list[str]) -> list[str]:
@@ -7787,19 +7852,49 @@ def main(argv: list[str]) -> int:
                 dry_run=bool(opts.get("dry-run")))
         return 0
     opts, pos = parse_flags(rest)
-    if cmd == "adopt" and (opts.get("help") or opts.get("h") or (pos and pos[0] in ("-h", "--help"))):
+    want_help = opts.get("help") or opts.get("h") or (pos and pos[0] in ("-h", "--help"))
+    if cmd == "adopt" and want_help:
         print("cowbell adopt [name] [--pane ID]")
         print("  Bind a live sitting cowbell did not start onto the roster.")
         print("  Default: this pane if it is an agent, else the focused agent pane.")
         print("  name may be a pane id or a sitting. In the picker, a adopts the")
         print("  focused agent in Active, or the only running sitting.")
         return 0
-    if cmd == "reconcile" and (opts.get("help") or opts.get("h")):
+    if cmd == "reconcile" and want_help:
         print("cowbell reconcile [--dry-run]")
         print("  Rewrite pane borders so they match the sitting and the agent Herdr detects.")
         print("  The tab label stays the sitting. A bare border that is not the sitting is stale.")
         print("  With no herdr binary: 'herdr is not installed; nothing to reconcile'.")
         return 0
+    if cmd in ("registry", "here", "status") and want_help:
+        status_usage()
+        return 0
+    if cmd == "list" and want_help:
+        list_usage()
+        return 0
+    if cmd == "catalog" and want_help:
+        catalog_usage()
+        return 0
+    if cmd == "accept" and want_help:
+        accept_usage()
+        return 0
+    if cmd == "font" and want_help:
+        font_usage()
+        return 0
+    if cmd == "enter" and want_help:
+        enter_usage()
+        return 0
+    if cmd == "identity" and want_help and not pos:
+        identity_usage()
+        return 0
+    if cmd == "identity" and pos:
+        if pos[0] in ("stamp", "sync") and (
+                want_help or (len(pos) > 1 and pos[1] in ("-h", "--help"))):
+            (identity_stamp_usage if pos[0] == "stamp" else identity_sync_usage)()
+            return 0
+        if pos[0] in ("-h", "--help"):
+            identity_usage()
+            return 0
     ctx = choose_host(server_up())
     cat = load_catalog()
     if cmd == "picker":

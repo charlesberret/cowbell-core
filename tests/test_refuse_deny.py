@@ -4,6 +4,7 @@
 on a wrapper handed a list its row does not set, the launch, a resume and a dry
 run all refuse, and nothing is started or recorded.
 """
+
 import contextlib
 import io
 import os
@@ -50,8 +51,10 @@ class RefuseLostDeny(unittest.TestCase):
 
     def tab(self, h, deny, **kw):
         ctx = mock.Mock(cwd=self.root)
-        with mock.patch.object(hm, "create_tab", side_effect=AssertionError("a pane was opened")), \
-             mock.patch.object(hm, "split_pane", side_effect=AssertionError("a pane was opened")):
+        with (
+            mock.patch.object(hm, "create_tab", side_effect=AssertionError("a pane was opened")),
+            mock.patch.object(hm, "split_pane", side_effect=AssertionError("a pane was opened")),
+        ):
             hm.raise_harness(self.cat, h, "n", self.root, ctx, deny=deny, **kw)
 
     def shown(self, h, deny, mode="tab", **kw):
@@ -94,16 +97,17 @@ class RefuseLostDeny(unittest.TestCase):
         with mock.patch.object(hm, "ensure_accepted"):
             hm.launch(self.cat, h, "n", self.root, ctx, "m", "green", "", "", "seat", focus=False)
         self.assertTrue(ran.exists())
-        ctx.launch.start.assert_called_once_with(self.cat, h, "n", self.root, ctx, "m", "green", "", "", "seat",
-                                                 focus=False)
+        ctx.launch.start.assert_called_once_with(self.cat, h, "n", self.root, ctx, "m", "green", "", "", "seat", focus=False)
 
     def test_a_list_the_agent_cannot_take_still_has_a_row_to_clear_it(self):
         w = {**self.claude, "id": "wrap", "command": "/opt/wrap"}
         for h in (self.codex, w):
             with self.subTest(h=h["id"]):
+
                 def keys(deny):
                     sp = hm.LaunchSpec(harness=h["id"], name="n", deny=deny, resume_id=SID)
                     return [r[0] for r in hm.sheet_fields(self.cat, h, sp, self.root, sp)]
+
                 self.assertIn("deny", keys("Bash"))
                 self.assertNotIn("deny", keys(""))
 
@@ -117,18 +121,22 @@ class RefuseLostDeny(unittest.TestCase):
             def raw_then_type(fd, when):
                 setraw(fd, when)
                 os.write(r, keys)
-            with mock.patch.object(tty, "setraw", raw_then_type), \
-                 mock.patch.object(hm, "tui_ok", return_value=True), mock.patch.object(sys, "stdin") as stdin, \
-                 contextlib.redirect_stdout(io.StringIO()):
+
+            with (
+                mock.patch.object(tty, "setraw", raw_then_type),
+                mock.patch.object(hm, "tui_ok", return_value=True),
+                mock.patch.object(sys, "stdin") as stdin,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 stdin.fileno.return_value = w
                 sp = hm.LaunchSpec(harness="claude", name="n", allow="Read", deny="Bash", dirs=[self.root])
                 hm.sheet_edit(self.cat, self.claude, sp, "deny", self.root, set())
                 return sp.deny
+
         self.assertEqual(typed(b"\x15\r"), "")
         self.assertEqual(typed(b"\r"), "Bash")
         for key, empty in (("allow", ""), ("deny", ""), ("dirs", [])):
-            with self.subTest(key=key), mock.patch.object(hm, "tui_ok", return_value=False), \
-                 mock.patch("builtins.input", return_value=""):
+            with self.subTest(key=key), mock.patch.object(hm, "tui_ok", return_value=False), mock.patch("builtins.input", return_value=""):
                 sp = hm.LaunchSpec(harness="claude", name="n", allow="Read", deny="Bash", dirs=[self.root])
                 hm.sheet_edit(self.cat, self.claude, sp, key, self.root, set())
                 self.assertEqual(getattr(sp, key), empty)
@@ -147,8 +155,8 @@ class RefuseLostDeny(unittest.TestCase):
         def raw_then_type(fd, when):
             setraw(fd, when)
             os.write(r, b"\x15\r")
-        with mock.patch.object(tty, "setraw", raw_then_type), mock.patch.object(sys, "stdin") as stdin, \
-             contextlib.redirect_stdout(io.StringIO()):
+
+        with mock.patch.object(tty, "setraw", raw_then_type), mock.patch.object(sys, "stdin") as stdin, contextlib.redirect_stdout(io.StringIO()):
             stdin.fileno.return_value = w
             self.assertEqual(hm.line_input("", "Bash"), "Bash")
 
@@ -157,8 +165,12 @@ class RefuseLostDeny(unittest.TestCase):
         for line, seen in (('tools_deny = "Bash"\n', True), ("", False)):
             Path(self.root, "cfg", "harnesses.toml").write_text(seed.replace('id = "codex"\n', 'id = "codex"\n' + line, 1))
             out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
-                 mock.patch.object(hm, "installed", return_value=False), contextlib.suppress(SystemExit):
+            with (
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(out),
+                mock.patch.object(hm, "installed", return_value=False),
+                contextlib.suppress(SystemExit),
+            ):
                 hm.cmd_catalog_check(hm.load_catalog())
             with self.subTest(line=line):
                 self.assertEqual("harness codex: tools_deny has no tools_deny_flag" in out.getvalue(), seen, out.getvalue())
@@ -168,9 +180,13 @@ class RefuseLostDeny(unittest.TestCase):
         live = mock.Mock()
         live.agents.return_value = []
         ctx = hm.Ctx(cwd=self.root, mode="here", live=live, launch=mock.Mock())
-        with contextlib.redirect_stdout(out), mock.patch.object(hm, "unavailable_reason", return_value=""), \
-             mock.patch.object(hm, "gate"), mock.patch.object(hm, "live_names", return_value=set()), \
-             self.assertRaises(SystemExit) as e:
+        with (
+            contextlib.redirect_stdout(out),
+            mock.patch.object(hm, "unavailable_reason", return_value=""),
+            mock.patch.object(hm, "gate"),
+            mock.patch.object(hm, "live_names", return_value=set()),
+            self.assertRaises(SystemExit) as e,
+        ):
             hm.cmd_new(ctx, {**self.cat, "harness": [self.claude, h]}, hid=h["id"], dry_run=True, **kw)
         return str(e.exception), out.getvalue()
 

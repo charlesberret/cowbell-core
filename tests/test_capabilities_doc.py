@@ -22,6 +22,7 @@ the doc — it is not derived by rule. A seed lane argv missing from the map
 fails ``test_every_seed_lane_argv_is_classed`` until someone reads the flag
 and pins its class.
 """
+
 import re
 import sys
 import tomllib
@@ -36,8 +37,16 @@ SEED_PATH = REPO_ROOT / "harnesses.toml"
 DOC_PATH = REPO_ROOT / "docs" / "capabilities.md"
 
 HEADER = [
-    "harness", "resume", "model", "effort", "tools allow", "tools deny",
-    "other directories", "lanes g·y·r", "seat file", "preset class g·y·r",
+    "harness",
+    "resume",
+    "model",
+    "effort",
+    "tools allow",
+    "tools deny",
+    "other directories",
+    "lanes g·y·r",
+    "seat file",
+    "preset class g·y·r",
 ]
 LANES = ("green", "yellow", "red")
 BACKTICK = re.compile(r"`([^`]*)`")
@@ -215,10 +224,12 @@ class CapabilitiesDoc(unittest.TestCase):
                     if key not in LANE_CLASS:
                         missing.append(f"[lanes.{h['kind']}] {name} = {list(key[1])!r}")
         self.assertEqual(
-            list(dict.fromkeys(missing)), [],
+            list(dict.fromkeys(missing)),
+            [],
             "seed lane argv with no pinned class — judge each one's class "
             "(os / agent / requested / no-limit) against the vendor docs "
-            "and pin it in LANE_CLASS:\n  " + "\n  ".join(missing))
+            "and pin it in LANE_CLASS:\n  " + "\n  ".join(missing),
+        )
 
     def test_the_launch_sheet_agrees_with_the_pinned_classes(self):
         for h in self.seed_rows:
@@ -235,8 +246,7 @@ class CapabilitiesDoc(unittest.TestCase):
         text = DOC_PATH.read_text()
         for word in ("os", "agent", "requested", "no-limit", "—"):
             with self.subTest(word=word):
-                self.assertIn(f"**{word}**", text,
-                              f"docs/capabilities.md does not define the class {word!r}")
+                self.assertIn(f"**{word}**", text, f"docs/capabilities.md does not define the class {word!r}")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ differently — the record belongs to the session, so rebound, unbound,
 adopted, renamed and merged rows cannot lose it. Account lookups and the
 launch seams are stubbed — no privileges are dropped for real.
 """
+
 import contextlib
 import io
 import json
@@ -20,15 +21,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cowbell as hm  # noqa: E402
 
 WALLED = {
-    "id": "walled", "kind": "claude", "family": "x", "egress": "local",
-    "trust_tool": "claude", "models": [], "resume": ["--resume"],
-    "unix_user": "lab", "nono_profile": "/etc/walls/lab.json",
+    "id": "walled",
+    "kind": "claude",
+    "family": "x",
+    "egress": "local",
+    "trust_tool": "claude",
+    "models": [],
+    "resume": ["--resume"],
+    "unix_user": "lab",
+    "nono_profile": "/etc/walls/lab.json",
 }
 CAT = {"defaults": {"lane": "yellow"}, "lanes": {}, "harness": [WALLED]}
 
 PLAIN = {
-    "id": "claude", "kind": "claude", "family": "x", "egress": "local",
-    "trust_tool": "claude", "models": [], "resume": ["--resume"],
+    "id": "claude",
+    "kind": "claude",
+    "family": "x",
+    "egress": "local",
+    "trust_tool": "claude",
+    "models": [],
+    "resume": ["--resume"],
 }
 
 
@@ -97,9 +109,19 @@ class _Base(unittest.TestCase):
         return hm.Ctx(cwd=self.root, mode="here", live=live or _Live(), launch=self.spy)
 
     def _row(self, **kw):
-        r = {"name": "sess", "cwd": self.root, "harness": "walled", "kind": "claude",
-             "model": "", "lane": "", "allow": "", "deny": "", "seat": "",
-             "session_id": "s1", "pane_id": ""}
+        r = {
+            "name": "sess",
+            "cwd": self.root,
+            "harness": "walled",
+            "kind": "claude",
+            "model": "",
+            "lane": "",
+            "allow": "",
+            "deny": "",
+            "seat": "",
+            "session_id": "s1",
+            "pane_id": "",
+        }
         r.update(kw)
         return r
 
@@ -109,16 +131,14 @@ class _Base(unittest.TestCase):
         return b
 
     def _ledger(self, sessions):
-        (self.state / "boundaries.json").write_text(
-            json.dumps({"schema": 1, "sessions": sessions}))
+        (self.state / "boundaries.json").write_text(json.dumps({"schema": 1, "sessions": sessions}))
 
     def _write(self, rows):
         (self.state / "roster.json").write_text(json.dumps({"schema": 1, "harnesses": rows}))
 
     def _hist(self, **kw):
         """A history row as launch_history returns it."""
-        r = {"name": "loose talk", "title": "loose talk", "session_id": "s1",
-             "harness": "claude", "kind": "claude", "cwd": self.root, "source": "history"}
+        r = {"name": "loose talk", "title": "loose talk", "session_id": "s1", "harness": "claude", "kind": "claude", "cwd": self.root, "source": "history"}
         r.update(kw)
         return r
 
@@ -128,13 +148,11 @@ class ConfineTarget(_Base):
 
     def test_returns_the_resolution(self):
         t = hm.confine_target(CAT, self.root, WALLED)
-        self.assertEqual((t["uid"], t["wall"], t["prof"], t["door"], t["port"]),
-                         ("lab", "/etc/walls/lab.json", "/etc/walls/lab.json", False, None))
+        self.assertEqual((t["uid"], t["wall"], t["prof"], t["door"], t["port"]), ("lab", "/etc/walls/lab.json", "/etc/walls/lab.json", False, None))
         # no pwd/shutil.which stubs: the account is not looked up here
 
     def test_place_beats_defaults(self):
-        cat = {**CAT, "defaults": {"unix_user": "d", "nono_profile": "/d.json"},
-               "places": {"lab": {"cwd": self.root, "unix_user": "p", "nono_profile": "/p.json"}}}
+        cat = {**CAT, "defaults": {"unix_user": "d", "nono_profile": "/d.json"}, "places": {"lab": {"cwd": self.root, "unix_user": "p", "nono_profile": "/p.json"}}}
         t = hm.confine_target(cat, self.root)
         self.assertEqual((t["uid"], t["wall"]), ("p", "/p.json"))
 
@@ -146,8 +164,7 @@ class ConfineTarget(_Base):
     def test_door_resolves_as_wall(self):
         h = {**WALLED, "wall": "door", "command": "/nonexistent/door"}
         h.pop("nono_profile")
-        t = hm.confine_target(cat_with(wall="door", command="/nonexistent/door", drop=("nono_profile",)),
-                              self.root, h)
+        t = hm.confine_target(cat_with(wall="door", command="/nonexistent/door", drop=("nono_profile",)), self.root, h)
         self.assertEqual((t["uid"], t["wall"]), ("lab", "door:/nonexistent/door"))
 
     def test_recorded_boundary_swallows_a_refusal(self):
@@ -207,19 +224,27 @@ class LedgerKeeping(unittest.TestCase):
         self.assertIsNone(hm.boundary_record("c1"))
 
     def test_a_kind_seen_before_its_id_does_not_take_the_record(self):
-        row = {"pane_id": "w:1", "session_id": "", "kind": "codex",
-               "pending_boundary": {**self.REC, "kind": "codex"}}
+        row = {"pane_id": "w:1", "session_id": "", "kind": "codex", "pending_boundary": {**self.REC, "kind": "codex"}}
         hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude"})
         hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude", "session_id": "c1"})
         self.assertIsNone(hm.boundary_record("c1"))
 
     def test_adopting_before_the_id_is_known_keeps_the_record_waiting(self):
-        hm.save_roster([{"name": "audit", "cwd": str(self.state), "kind": "claude", "harness": "walled",
-                         "pane_id": "w:1", "session_id": "",
-                         "pending_boundary": {**self.REC, "kind": "claude"}}])
+        hm.save_roster(
+            [
+                {
+                    "name": "audit",
+                    "cwd": str(self.state),
+                    "kind": "claude",
+                    "harness": "walled",
+                    "pane_id": "w:1",
+                    "session_id": "",
+                    "pending_boundary": {**self.REC, "kind": "claude"},
+                }
+            ]
+        )
         live = {"pane_id": "w:1", "agent": "claude", "cwd": str(self.state)}
-        with mock.patch.object(hm, "live_agent_to_adopt", return_value=live), \
-                mock.patch.object(hm, "report_identity"), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "live_agent_to_adopt", return_value=live), mock.patch.object(hm, "report_identity"), contextlib.redirect_stdout(io.StringIO()):
             row = hm.cmd_adopt(hm.Ctx(cwd=str(self.state), live=hm.LiveSource()), {"harness": []})
         self.assertEqual(row["harness"], "walled")
         hm.bind_sitting(row, {"pane_id": "w:1", "kind": "claude", "session_id": "s1"})
@@ -227,17 +252,14 @@ class LedgerKeeping(unittest.TestCase):
 
     def test_a_bad_ledger_stops_a_harness_rename_before_the_catalog_changes(self):
         hm.boundaries_path().write_text("[]")
-        with mock.patch.object(hm, "ask", return_value="lab"), \
-                mock.patch.object(hm, "harness_set_field") as wrote, self.assertRaises(SystemExit):
+        with mock.patch.object(hm, "ask", return_value="lab"), mock.patch.object(hm, "harness_set_field") as wrote, self.assertRaises(SystemExit):
             hm._rename_harness("walled")
         wrote.assert_not_called()
 
     def test_another_session_does_not_reclaim_a_row_still_waiting_for_its_id(self):
-        row = {"name": "audit", "cwd": "/w", "kind": "claude", "harness": "walled", "pane_id": "w:1",
-               "session_id": "", "pending_boundary": dict(self.REC)}
+        row = {"name": "audit", "cwd": "/w", "kind": "claude", "harness": "walled", "pane_id": "w:1", "session_id": "", "pending_boundary": dict(self.REC)}
         rows = [row]
-        live = {"name": "claude", "cwd": "/w", "harness": "claude", "kind": "claude",
-                "session_id": "other", "pane_id": "w:2"}
+        live = {"name": "claude", "cwd": "/w", "harness": "claude", "kind": "claude", "session_id": "other", "pane_id": "w:2"}
         hm.remember_live({"live": [live]}, rows)
         self.assertEqual(row["pending_boundary"], self.REC)
         self.assertEqual(row["session_id"], "")
@@ -256,8 +278,8 @@ class LedgerKeeping(unittest.TestCase):
 
     def test_concurrent_writers_lose_nothing(self):
         import subprocess
-        code = ("import sys, cowbell as hm\n"
-                "for i in range(10): hm.record_boundary(f'{sys.argv[1]}-{i}', {'harness': 'x'})\n")
+
+        code = "import sys, cowbell as hm\nfor i in range(10): hm.record_boundary(f'{sys.argv[1]}-{i}', {'harness': 'x'})\n"
         root = str(Path(__file__).resolve().parent.parent)
         ps = [subprocess.Popen([sys.executable, "-c", code, n], cwd=root) for n in "abc"]
         self.assertEqual([p.wait() for p in ps], [0, 0, 0])
@@ -274,8 +296,7 @@ class LedgerShape(unittest.TestCase):
 
     def test_a_pending_boundary_does_not_follow_its_row_to_another_pane(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"COWBELL_STATE_DIR": d}):
-            row = {"pane_id": "w:1", "session_id": "",
-                   "pending_boundary": {"harness": "walled", "uid": "lab", "wall": "/p.json"}}
+            row = {"pane_id": "w:1", "session_id": "", "pending_boundary": {"harness": "walled", "uid": "lab", "wall": "/p.json"}}
             hm.bind_sitting(row, {"pane_id": "w:2"})
             hm.bind_sitting(row, {"pane_id": "w:2", "session_id": "other"})
             self.assertIsNone(hm.boundary_record("other"))
@@ -287,22 +308,22 @@ class BoundaryRecord(_Base):
     def _confine_stubs(self):
         pw = mock.Mock(pw_uid=4242, pw_dir="/nonexistent-home", pw_name="lab")
         which = {"agent-run": "/usr/local/bin/agent-run", "nono": "/usr/bin/nono"}
-        return (mock.patch("pwd.getpwnam", return_value=pw),
-                mock.patch.object(hm.os, "geteuid", return_value=0),
-                mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)),
-                mock.patch.object(hm, "_wall_file_problem", return_value=""))
+        return (
+            mock.patch("pwd.getpwnam", return_value=pw),
+            mock.patch.object(hm.os, "geteuid", return_value=0),
+            mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)),
+            mock.patch.object(hm, "_wall_file_problem", return_value=""),
+        )
 
     def test_record_here(self):
-        hm._record_here(WALLED, "sess", self.root, "", "", "", "", None, "s1",
-                        ["agent-run", "lab", "--", "claude"], "w1:p1", cat=CAT)
+        hm._record_here(WALLED, "sess", self.root, "", "", "", "", None, "s1", ["agent-run", "lab", "--", "claude"], "w1:p1", cat=CAT)
         row = hm.load_roster()[-1]
         self.assertNotIn("uid", row)
         self.assertNotIn("wall", row)
         self.assertEqual(hm.boundary_record("s1"), self._bound())
 
     def test_record_here_with_no_session_id_records_nothing(self):
-        hm._record_here(WALLED, "sess", self.root, "", "", "", "", None, "",
-                        ["agent-run", "lab", "--", "claude"], None, cat=CAT)
+        hm._record_here(WALLED, "sess", self.root, "", "", "", "", None, "", ["agent-run", "lab", "--", "claude"], None, cat=CAT)
         self.assertEqual(hm.load_boundaries()["sessions"], {})
 
     def test_spawn_here(self):
@@ -317,11 +338,13 @@ class BoundaryRecord(_Base):
         which = {"agent-run": "/usr/local/bin/agent-run", "nono": "/usr/bin/nono"}
         h = {**WALLED, "session_id_flag": "--session-id"}
         cat = {**CAT, "harness": [h]}
-        with mock.patch("pwd.getpwnam", return_value=mock.Mock(pw_uid=4242)), \
-             mock.patch.object(hm.os, "geteuid", return_value=0), \
-             mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)), \
-             mock.patch.object(hm, "_wall_file_problem", return_value=""), \
-             mock.patch.object(hm.subprocess, "Popen", side_effect=fake_popen):
+        with (
+            mock.patch("pwd.getpwnam", return_value=mock.Mock(pw_uid=4242)),
+            mock.patch.object(hm.os, "geteuid", return_value=0),
+            mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)),
+            mock.patch.object(hm, "_wall_file_problem", return_value=""),
+            mock.patch.object(hm.subprocess, "Popen", side_effect=fake_popen),
+        ):
             hm.spawn_here(cat, h, "sess", self.root, hm.Ctx(cwd=self.root))
         self.assertEqual(captured["argv"][0], "/usr/local/bin/agent-run")
         sessions = hm.load_boundaries()["sessions"]
@@ -335,17 +358,17 @@ class BoundaryRecord(_Base):
     def test_raise_harness_with_a_known_id_records(self):
         """A native start returns the session id: the ledger gets it at once."""
         res = {"agent": {"agent_session": {"value": "s1"}}}
-        with mock.patch.object(hm, "wait_shell"), \
-             mock.patch.object(hm, "create_tab",
-                               return_value={"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}), \
-             mock.patch.object(hm, "project_workspace", return_value=None), \
-             mock.patch.object(hm, "pick_workspace", return_value="w1"), \
-             mock.patch.object(hm, "herdr", return_value=res), \
-             mock.patch.object(hm, "report_identity"), \
-             mock.patch.object(hm, "mark_harness"):
+        with (
+            mock.patch.object(hm, "wait_shell"),
+            mock.patch.object(hm, "create_tab", return_value={"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}),
+            mock.patch.object(hm, "project_workspace", return_value=None),
+            mock.patch.object(hm, "pick_workspace", return_value="w1"),
+            mock.patch.object(hm, "herdr", return_value=res),
+            mock.patch.object(hm, "report_identity"),
+            mock.patch.object(hm, "mark_harness"),
+        ):
             hm.raise_harness(CAT, PLAIN, "sess", self.root, hm.Ctx(cwd=self.root))
-        self.assertEqual(hm.boundary_record("s1"),
-                         {"harness": "claude", "uid": "", "wall": ""})
+        self.assertEqual(hm.boundary_record("s1"), {"harness": "claude", "uid": "", "wall": ""})
         row = hm.load_roster()[-1]
         self.assertNotIn("pending_boundary", row)
         self.assertNotIn("uid", row)
@@ -354,31 +377,30 @@ class BoundaryRecord(_Base):
         """A pane-run launch: the session id is not known when the row is written."""
         pw = mock.Mock(pw_uid=4242, pw_dir="/nonexistent-home", pw_name="lab")
         which = {"agent-run": "/usr/local/bin/agent-run", "nono": "/usr/bin/nono"}
-        with mock.patch("pwd.getpwnam", return_value=pw), \
-             mock.patch.object(hm.os, "geteuid", return_value=0), \
-             mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)), \
-             mock.patch.object(hm, "_wall_file_problem", return_value=""), \
-             mock.patch.object(hm, "wait_shell"), \
-             mock.patch.object(hm, "create_tab",
-                               return_value={"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}), \
-             mock.patch.object(hm, "project_workspace", return_value=None), \
-             mock.patch.object(hm, "pick_workspace", return_value="w1"), \
-             mock.patch.object(hm, "herdr", return_value={}), \
-             mock.patch.object(hm, "report_identity"), \
-             mock.patch.object(hm, "mark_harness"):
+        with (
+            mock.patch("pwd.getpwnam", return_value=pw),
+            mock.patch.object(hm.os, "geteuid", return_value=0),
+            mock.patch.object(hm.shutil, "which", side_effect=lambda n: which.get(n)),
+            mock.patch.object(hm, "_wall_file_problem", return_value=""),
+            mock.patch.object(hm, "wait_shell"),
+            mock.patch.object(hm, "create_tab", return_value={"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}),
+            mock.patch.object(hm, "project_workspace", return_value=None),
+            mock.patch.object(hm, "pick_workspace", return_value="w1"),
+            mock.patch.object(hm, "herdr", return_value={}),
+            mock.patch.object(hm, "report_identity"),
+            mock.patch.object(hm, "mark_harness"),
+        ):
             hm.raise_harness(CAT, WALLED, "sess", self.root, hm.Ctx(cwd=self.root))
 
     def test_raise_harness_without_an_id_leaves_pending_boundary(self):
         self._raise_pending()
         row = hm.load_roster()[-1]
-        self.assertEqual(row["pending_boundary"],
-                         {"harness": "walled", "kind": "claude", "uid": "lab", "wall": "/etc/walls/lab.json"})
+        self.assertEqual(row["pending_boundary"], {"harness": "walled", "kind": "claude", "uid": "lab", "wall": "/etc/walls/lab.json"})
         self.assertEqual(hm.load_boundaries()["sessions"], {})
 
     def test_the_first_session_id_in_the_same_pane_files_the_record(self):
         self._raise_pending()
-        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root,
-             "agent_session": {"value": "s1"}}
+        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root, "agent_session": {"value": "s1"}}
         rows = hm.load_roster()
         hm.refresh_sessions(rows, agents=[a])
         self.assertEqual(hm.boundary_record("s1"), self._bound())
@@ -390,9 +412,8 @@ class BoundaryRecord(_Base):
         self._raise_pending()
         rows = hm.load_roster()
         row = rows[0]
-        row["pane_id"] = ""                       # the launch pane is gone
-        hm.bind_sitting(row, {"session_id": "s9", "kind": "claude", "cwd": self.root,
-                              "pane_id": "w1:p7"})
+        row["pane_id"] = ""  # the launch pane is gone
+        hm.bind_sitting(row, {"session_id": "s9", "kind": "claude", "cwd": self.root, "pane_id": "w1:p7"})
         self.assertNotIn("pending_boundary", row)
         self.assertIsNone(hm.boundary_record("s9"))
 
@@ -406,8 +427,7 @@ class BoundaryRecord(_Base):
     def test_late_id_then_the_catalog_loses_the_wall(self):
         """End to end: launch, id arrives, wall removed — the resume refuses."""
         self._raise_pending()
-        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root,
-             "agent_session": {"value": "s1"}}
+        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root, "agent_session": {"value": "s1"}}
         hm.refresh_sessions(hm.load_roster(), agents=[a])
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
@@ -418,8 +438,7 @@ class BoundaryRecord(_Base):
     def test_cmd_adopt_writes_nothing_and_the_sessions_record_still_rules(self):
         self._ledger({"s9": self._bound()})
         self._write([self._row(name="old", session_id="s9", pane_id="w1:p9")])
-        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "tab_id": "w1:t1",
-             "agent_session": {"value": "s9"}, "terminal_title_stripped": "claude"}
+        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "tab_id": "w1:t1", "agent_session": {"value": "s9"}, "terminal_title_stripped": "claude"}
         live = _Live(agents=[a], snap={"agents": [a], "tabs": [{"tab_id": "w1:t1", "label": "sess"}]})
         ctx = hm.Ctx(cwd=self.root, mode="here", live=live)
         with mock.patch.object(hm, "report_identity"), contextlib.redirect_stdout(io.StringIO()):
@@ -438,8 +457,7 @@ class BoundaryRecord(_Base):
     def test_adopt_in_another_pane_resumes_walled_too(self):
         self._ledger({"s9": self._bound()})
         self._write([self._row(name="old", session_id="s9", pane_id="w1:p3")])
-        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "tab_id": "w1:t1",
-             "agent_session": {"value": "s9"}, "terminal_title_stripped": "claude"}
+        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "tab_id": "w1:t1", "agent_session": {"value": "s9"}, "terminal_title_stripped": "claude"}
         live = _Live(agents=[a], snap={"agents": [a], "tabs": [{"tab_id": "w1:t1", "label": "sess"}]})
         ctx = hm.Ctx(cwd=self.root, mode="here", live=live)
         with mock.patch.object(hm, "report_identity"), contextlib.redirect_stdout(io.StringIO()):
@@ -451,9 +469,15 @@ class BoundaryRecord(_Base):
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
 
     def test_remember_live_writes_nothing(self):
-        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "tab_id": "w1:t1",
-             "agent_status": "idle", "agent_session": {"value": "s9"},
-             "terminal_title_stripped": "claude"}
+        a = {
+            "pane_id": "w1:p9",
+            "agent": "claude",
+            "cwd": self.root,
+            "tab_id": "w1:t1",
+            "agent_status": "idle",
+            "agent_session": {"value": "s9"},
+            "terminal_title_stripped": "claude",
+        }
         reg = hm.build_registry(CAT, self.root, [a], [], [], home=Path(self.tmp.name))
         rows = []
         hm.remember_live(reg, rows)
@@ -465,8 +489,7 @@ class BoundaryRecord(_Base):
     def test_remember_live_rebind_keeps_the_sessions_record(self):
         """A cold row reclaimed for the session it already names: the ledger decides."""
         self._ledger({"s9": self._bound()})
-        reg = {"live": [{"name": "seen", "harness": "claude", "kind": "claude", "cwd": self.root,
-                         "pane_id": "w1:p9", "session_id": "s9", "on_roster": False}]}
+        reg = {"live": [{"name": "seen", "harness": "claude", "kind": "claude", "cwd": self.root, "pane_id": "w1:p9", "session_id": "s9", "on_roster": False}]}
         rows = [self._row(name="old", session_id="s9", pane_id="w1:p3", harness="claude")]
         with mock.patch.object(hm, "save_roster"):
             hm.remember_live(reg, rows)
@@ -527,8 +550,7 @@ class ResumeBoundary(_Base):
         self._ledger({"s1": self._bound()})
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
-            hm.cmd_enter(ctx, cat_with(nono_profile="/etc/walls/other.json"), "sess", self.root,
-                         target=self._row())
+            hm.cmd_enter(ctx, cat_with(nono_profile="/etc/walls/other.json"), "sess", self.root, target=self._row())
         msg = str(e.exception)
         self.assertIn("/etc/walls/lab.json", msg)
         self.assertIn("/etc/walls/other.json", msg)
@@ -559,7 +581,7 @@ class ResumeBoundary(_Base):
         ctx = self._ctx()
         with contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root, target=self._row())
-        self.assertTrue(ok)                            # no ledger entry: no check at all
+        self.assertTrue(ok)  # no ledger entry: no check at all
         self.assertEqual(len(self.spy.calls), 1)
 
     def test_control_characters_in_the_recorded_value(self):
@@ -570,7 +592,7 @@ class ResumeBoundary(_Base):
         msg = str(e.exception)
         self.assertNotIn("\x1b", msg)
         self.assertNotIn("\x00", msg)
-        self.assertIn("'la[2Jb'", msg)                 # cleaned, repr'd
+        self.assertIn("'la[2Jb'", msg)  # cleaned, repr'd
         self.assertIn("'wall'", msg)
         self.assertEqual(self.spy.calls, [])
 
@@ -591,8 +613,7 @@ class ResumeBoundary(_Base):
             return None
 
         with self.assertRaises(SystemExit):
-            hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root,
-                         target=self._row(), shape=shape)
+            hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root, target=self._row(), shape=shape)
         self.assertEqual(seen, [])
         self.assertEqual(self.spy.calls, [])
 
@@ -602,7 +623,7 @@ class ResumeBoundary(_Base):
         ctx = self._ctx(live)
         with contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root, target=self._row())
-        self.assertTrue(ok)                            # attaching is not a resume
+        self.assertTrue(ok)  # attaching is not a resume
         self.assertEqual([a.get("pane_id") for a in live.focused], ["w1:p9"])
         self.assertEqual(self.spy.calls, [])
 
@@ -611,13 +632,11 @@ class ResumeBoundary(_Base):
         live = _Live(panes=[{"pane_id": "w1:p9"}])
         live.herdr = True
         ctx = self._ctx(live)
-        with mock.patch.object(hm, "raise_harness") as rh, \
-             mock.patch.object(hm, "save_roster") as sr:
+        with mock.patch.object(hm, "raise_harness") as rh, mock.patch.object(hm, "save_roster") as sr:
             with self.assertRaises(SystemExit) as e:
-                hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root,
-                             target=self._row(pane_id="w1:p9"))
+                hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root, target=self._row(pane_id="w1:p9"))
         self.assertIn("'lab'", str(e.exception))
-        rh.assert_not_called()                         # reuse_pane resume is refused too
+        rh.assert_not_called()  # reuse_pane resume is refused too
         sr.assert_not_called()
 
     def test_a_refusal_launches_nothing_and_writes_nothing(self):
@@ -625,11 +644,13 @@ class ResumeBoundary(_Base):
         self._ledger({"s1": self._bound()})
         roster_before = (self.state / "roster.json").read_text()
         ledger_before = (self.state / "boundaries.json").read_text()
-        ctx = self._ctx()                              # no target: the roster lookup path
-        with mock.patch.object(hm, "raise_harness") as rh, \
-             mock.patch.object(hm, "exec_here") as ex, \
-             mock.patch.object(hm, "spawn_here") as sp, \
-             mock.patch.object(hm, "save_roster") as sr:
+        ctx = self._ctx()  # no target: the roster lookup path
+        with (
+            mock.patch.object(hm, "raise_harness") as rh,
+            mock.patch.object(hm, "exec_here") as ex,
+            mock.patch.object(hm, "spawn_here") as sp,
+            mock.patch.object(hm, "save_roster") as sr,
+        ):
             with self.assertRaises(SystemExit):
                 hm.cmd_enter(ctx, cat_with(unix_user="guest"), "sess", self.root)
             rh.assert_not_called()
@@ -639,8 +660,7 @@ class ResumeBoundary(_Base):
         self.assertEqual(self.spy.calls, [])
         self.assertEqual((self.state / "roster.json").read_text(), roster_before)
         self.assertEqual((self.state / "boundaries.json").read_text(), ledger_before)
-        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
-                         ["boundaries.json", "roster.json"])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["boundaries.json", "roster.json"])
 
 
 class UnchangedCatalog(_Base):
@@ -650,8 +670,7 @@ class UnchangedCatalog(_Base):
         self._ledger({"s1": rec})
         ctx = self._ctx()
         with contextlib.redirect_stdout(io.StringIO()):
-            ok = hm.cmd_enter(ctx, cat, "sess", self.root,
-                              target=self._row(harness=rec["harness"], **rowkw))
+            ok = hm.cmd_enter(ctx, cat, "sess", self.root, target=self._row(harness=rec["harness"], **rowkw))
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], rec["harness"])
         self.assertEqual(self.spy.calls[0]["kw"].get("resume_id"), "s1")
@@ -660,13 +679,11 @@ class UnchangedCatalog(_Base):
         self._resumes(CAT, self._bound())
 
     def test_place_level(self):
-        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN],
-               "places": {"lab": {"cwd": self.root, "unix_user": "p", "nono_profile": "/p.json"}}}
+        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN], "places": {"lab": {"cwd": self.root, "unix_user": "p", "nono_profile": "/p.json"}}}
         self._resumes(cat, {"harness": "claude", "uid": "p", "wall": "/p.json"})
 
     def test_defaults_level(self):
-        cat = {"defaults": {"unix_user": "d", "nono_profile": "/d.json"},
-               "lanes": {}, "harness": [PLAIN]}
+        cat = {"defaults": {"unix_user": "d", "nono_profile": "/d.json"}, "lanes": {}, "harness": [PLAIN]}
         self._resumes(cat, {"harness": "claude", "uid": "d", "wall": "/d.json"})
 
     def test_no_account(self):
@@ -676,7 +693,7 @@ class UnchangedCatalog(_Base):
     def test_symlinked_door(self):
         real = os.path.join(self.root, "real-door")
         link = os.path.join(self.root, "link-door")
-        os.symlink(real, link)                         # target need not exist for realpath
+        os.symlink(real, link)  # target need not exist for realpath
         h = {**WALLED, "wall": "door", "command": link}
         h.pop("nono_profile")
         cat = cat_with(wall="door", command=link, drop=("nono_profile",))
@@ -688,7 +705,7 @@ class StrictHarness(_Base):
 
     def test_a_deleted_harness_refuses(self):
         self._ledger({"s1": self._bound()})
-        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}   # "walled" is gone
+        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}  # "walled" is gone
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
             hm.cmd_enter(ctx, cat, "sess", self.root, target=self._row())
@@ -700,8 +717,7 @@ class StrictHarness(_Base):
 
     def test_a_harness_dropped_from_allow_harness_refuses(self):
         self._ledger({"s1": self._bound()})
-        cat = {"defaults": {}, "lanes": {}, "harness": [WALLED, PLAIN],
-               "places": {"pad": {"cwd": self.root, "allow_harness": ["claude"]}}}
+        cat = {"defaults": {}, "lanes": {}, "harness": [WALLED, PLAIN], "places": {"pad": {"cwd": self.root, "allow_harness": ["claude"]}}}
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
             hm.cmd_enter(ctx, cat, "sess", self.root, target=self._row())
@@ -716,17 +732,16 @@ class StrictHarness(_Base):
         cat = {"defaults": {}, "lanes": {}, "harness": [WALLED, PLAIN]}
         ctx = self._ctx()
         with contextlib.redirect_stdout(io.StringIO()):
-            ok = hm.cmd_enter(ctx, cat, "sess", self.root,
-                              target=self._row(harness="claude"))   # row lies: record wins
+            ok = hm.cmd_enter(ctx, cat, "sess", self.root, target=self._row(harness="claude"))  # row lies: record wins
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
 
     def test_an_unrecorded_row_still_falls_back_by_kind(self):
-        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}   # "walled" is gone
+        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}  # "walled" is gone
         ctx = self._ctx()
         with contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, cat, "sess", self.root, target=self._row())
-        self.assertTrue(ok)                            # no record: the kind match resumes it
+        self.assertTrue(ok)  # no record: the kind match resumes it
         self.assertEqual(self.spy.calls[0]["kw"].get("resume_id"), "s1")
 
     def test_escape_sequences_in_the_name_are_cleaned(self):
@@ -768,20 +783,18 @@ class ResumeRoutes(_Base):
         self._write([self._row(name="sess")])
         self._ledger({"s1": self._bound()})
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, CAT, "loose talk", self.root)
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
-        self.assertEqual(self.spy.calls[0]["name"], "sess")    # the roster's name, not the title
+        self.assertEqual(self.spy.calls[0]["name"], "sess")  # the roster's name, not the title
         self.assertEqual(self.spy.calls[0]["kw"].get("resume_id"), "s1")
 
     def test_by_history_title_still_refuses_a_changed_boundary(self):
         self._write([self._row(name="sess")])
         self._ledger({"s1": self._bound()})
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             self.assertRaises(SystemExit) as e:
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), self.assertRaises(SystemExit) as e:
             hm.cmd_enter(ctx, cat_with(unix_user="guest"), "loose talk", self.root)
         msg = str(e.exception)
         self.assertIn("sess", msg)
@@ -793,8 +806,7 @@ class ResumeRoutes(_Base):
         self._ledger({"s1": self._bound()})
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
-            hm.cmd_enter(ctx, cat_with(unix_user="guest"), "loose talk", self.root,
-                         target=self._hist())
+            hm.cmd_enter(ctx, cat_with(unix_user="guest"), "loose talk", self.root, target=self._hist())
         self.assertIn("/etc/walls/lab.json", str(e.exception))
         self.assertEqual(self.spy.calls, [])
 
@@ -803,8 +815,7 @@ class ResumeRoutes(_Base):
         self._ledger({"s9": self._bound()})
         ctx = self._ctx()
         hist = self._hist(session_id="s9", harness="claude")
-        with mock.patch.object(hm, "launch_history", return_value=[hist]), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "launch_history", return_value=[hist]), contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, {**CAT, "harness": [WALLED, PLAIN]}, "loose talk", self.root)
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
@@ -812,10 +823,9 @@ class ResumeRoutes(_Base):
 
     def test_a_session_only_in_history_with_no_record_resumes_as_before(self):
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist(session_id="s9")]), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist(session_id="s9")]), contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, cat_with(unix_user="guest"), "loose talk", self.root)
-        self.assertTrue(ok)                            # no record: no check
+        self.assertTrue(ok)  # no record: no check
         self.assertEqual(len(self.spy.calls), 1)
         self.assertEqual(self.spy.calls[0]["kw"].get("resume_id"), "s9")
 
@@ -823,20 +833,17 @@ class ResumeRoutes(_Base):
         """s1's row is rebound to s2 in its pane; s1 resumed from history still refuses."""
         self._write([self._row(name="sess", session_id="s1", pane_id="w1:p1")])
         self._ledger({"s1": self._bound()})
-        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root,
-             "agent_session": {"value": "s2"}}
+        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": self.root, "agent_session": {"value": "s2"}}
         hm.refresh_sessions(hm.load_roster(), agents=[a])
-        self.assertEqual(hm.load_roster()[0]["session_id"], "s2")   # the pane moved on
+        self.assertEqual(hm.load_roster()[0]["session_id"], "s2")  # the pane moved on
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             self.assertRaises(SystemExit) as e:
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), self.assertRaises(SystemExit) as e:
             hm.cmd_enter(ctx, cat_with(drop=("nono_profile",)), "loose talk", self.root)
         self.assertIn("/etc/walls/lab.json", str(e.exception))
         self.assertEqual(self.spy.calls, [])
         # unchanged catalog: the same history row resumes walled
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, CAT, "loose talk", self.root)
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
@@ -846,19 +853,16 @@ class ResumeRoutes(_Base):
         self._write([self._row(name="sess", session_id="s1", pane_id="w1:p1")])
         self._ledger({"s1": self._bound()})
         other = tempfile.mkdtemp(dir=os.path.dirname(self.root))  # another tree entirely
-        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": other,
-             "agent_session": {"value": "s2"}}
+        a = {"pane_id": "w1:p1", "agent": "claude", "cwd": other, "agent_session": {"value": "s2"}}
         hm.refresh_sessions(hm.load_roster(), agents=[a])
-        self.assertEqual(hm.load_roster()[0]["session_id"], "")     # unbound entirely
+        self.assertEqual(hm.load_roster()[0]["session_id"], "")  # unbound entirely
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             self.assertRaises(SystemExit) as e:
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), self.assertRaises(SystemExit) as e:
             hm.cmd_enter(ctx, cat_with(drop=("nono_profile",)), "loose talk", self.root)
         self.assertIn("/etc/walls/lab.json", str(e.exception))
         self.assertEqual(self.spy.calls, [])
         ctx = self._ctx()
-        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), \
-             contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(hm, "launch_history", return_value=[self._hist()]), contextlib.redirect_stdout(io.StringIO()):
             ok = hm.cmd_enter(ctx, CAT, "loose talk", self.root)
         self.assertTrue(ok)
         self.assertEqual(self.spy.calls[0]["h"]["id"], "walled")
@@ -902,7 +906,7 @@ class DoorIdentity(_Base):
         self._ledger({"s1": self._bound(wall="door:/doors/a")})
         ctx = self._ctx()
         with self.assertRaises(SystemExit) as e:
-            hm.cmd_enter(ctx, CAT, "sess", self.root, target=self._row())   # back to a nono_profile
+            hm.cmd_enter(ctx, CAT, "sess", self.root, target=self._row())  # back to a nono_profile
         msg = str(e.exception)
         self.assertIn("behind the door '/doors/a'", msg)
         self.assertIn("/etc/walls/lab.json", msg)
@@ -913,34 +917,27 @@ class PickerSuppression(_Base):
     re-offer the same session under another harness."""
 
     def test_a_deleted_harness_suppresses_the_history_row(self):
-        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}   # "walled" is gone
+        cat = {"defaults": {}, "lanes": {}, "harness": [PLAIN]}  # "walled" is gone
         roster = [self._row()]
-        reg = hm.build_registry(cat, self.root, [], [], roster, history=[self._hist()],
-                                home=Path(self.tmp.name))
+        reg = hm.build_registry(cat, self.root, [], [], roster, history=[self._hist()], home=Path(self.tmp.name))
         self.assertEqual(reg["cold"], [])
         # the same history row would be offered were the roster row not there
-        reg = hm.build_registry(cat, self.root, [], [], [], history=[self._hist()],
-                                home=Path(self.tmp.name))
+        reg = hm.build_registry(cat, self.root, [], [], [], history=[self._hist()], home=Path(self.tmp.name))
         self.assertEqual([r.get("session_id") for r in reg["cold"]], ["s1"])
 
     def test_dropped_from_allow_harness_suppresses_the_history_row(self):
-        cat = {"defaults": {}, "lanes": {}, "harness": [WALLED, PLAIN],
-               "places": {"pad": {"cwd": self.root, "allow_harness": ["claude"]}}}
+        cat = {"defaults": {}, "lanes": {}, "harness": [WALLED, PLAIN], "places": {"pad": {"cwd": self.root, "allow_harness": ["claude"]}}}
         scoped = hm.scoped_catalog(cat, hm.place_for(cat, self.root))
-        roster = [self._row()]                          # "walled" is not admitted here
-        reg = hm.build_registry(scoped, self.root, [], [], roster, history=[self._hist()],
-                                home=Path(self.tmp.name))
+        roster = [self._row()]  # "walled" is not admitted here
+        reg = hm.build_registry(scoped, self.root, [], [], roster, history=[self._hist()], home=Path(self.tmp.name))
         self.assertEqual(reg["cold"], [])
-        reg = hm.build_registry(scoped, self.root, [], [], [], history=[self._hist()],
-                                home=Path(self.tmp.name))
+        reg = hm.build_registry(scoped, self.root, [], [], [], history=[self._hist()], home=Path(self.tmp.name))
         self.assertEqual([r.get("session_id") for r in reg["cold"]], ["s1"])
 
     def test_a_live_session_suppresses_the_history_row(self):
         roster = [self._row(pane_id="w1:p9")]
-        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root,
-             "agent_session": {"value": "s1"}}
-        reg = hm.build_registry(CAT, self.root, [a], [{"pane_id": "w1:p9"}], roster,
-                                history=[self._hist()], home=Path(self.tmp.name))
+        a = {"pane_id": "w1:p9", "agent": "claude", "cwd": self.root, "agent_session": {"value": "s1"}}
+        reg = hm.build_registry(CAT, self.root, [a], [{"pane_id": "w1:p9"}], roster, history=[self._hist()], home=Path(self.tmp.name))
         self.assertEqual([r.get("session_id") for r in reg["cold"] if r.get("session_id") == "s1"], [])
 
 

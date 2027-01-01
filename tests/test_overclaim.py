@@ -19,6 +19,7 @@ H  `--dry-run` mirrors the launch: the launch-time name, a missing folder
    refuses, a control character in a passthrough word refuses, an unreadable
    or newer-schema roster refuses, and it says what it did not run.
 """
+
 import contextlib
 import io
 import json
@@ -93,11 +94,9 @@ class RunsAsOwnCwd(unittest.TestCase):
         # A claude row with its own cwd, started from a place that names an
         # account and a wall, must not show that account: the launch starts in
         # the harness folder, where nothing supplies a drop.
-        cat = {**self.cat, "places": {"lab": {"cwd": self.place, "unix_user": "nobody",
-                                              "nono_profile": "/etc/x.json"}}}
+        cat = {**self.cat, "places": {"lab": {"cwd": self.place, "unix_user": "nobody", "nono_profile": "/etc/x.json"}}}
         h = {**hm.harness_by_id(cat, "claude"), "cwd": self.home}
-        body, _, _, cmd = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"),
-                                        self.place, cols=80)
+        body, _, _, cmd = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"), self.place, cols=80)
         who = os.environ.get("USER") or "you"
         self.assertIn(f"     runs as        {who}", body)
         self.assertTrue(all("nobody" not in ln for ln in body), body)
@@ -108,12 +107,10 @@ class RunsAsOwnCwd(unittest.TestCase):
         # confine_target exits when the harness's own folder cannot be
         # entered: the row still names the configured account — marked
         # requested, never os — and the command area shows the refusal.
-        cat = {**self.cat, "places": {"lab": {"cwd": self.place, "unix_user": "nobody",
-                                              "nono_profile": "/etc/x.json"}}}
+        cat = {**self.cat, "places": {"lab": {"cwd": self.place, "unix_user": "nobody", "nono_profile": "/etc/x.json"}}}
         gone = os.path.join(tempfile.mkdtemp(), "gone")
         h = {**hm.harness_by_id(cat, "claude"), "cwd": gone}
-        body, _, _, cmd = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"),
-                                        self.place, cols=80)
+        body, _, _, cmd = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"), self.place, cols=80)
         self.assertIn("     runs as        nobody · requested", body)
         self.assertTrue(any("refused" in ln for ln in cmd), cmd)
 
@@ -128,18 +125,15 @@ class ExtraDashWords(unittest.TestCase):
 
     def test_dash_word_caps_every_flag_row(self):
         claude = hm.harness_by_id(self.cat, "claude")
-        sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"],
-                  extra=["--permission-mode", "acceptEdits"])
+        sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"], extra=["--permission-mode", "acceptEdits"])
         for key in ("lane", "deny"):
             with self.subTest(key=key):
                 self.assertEqual(cls(self.cat, claude, key, sp, self.root), "requested")
         omp = hm.harness_by_id(self.cat, "omp")  # an allow flag that does limit
-        self.assertEqual(cls(self.cat, omp, "allow", spec("omp", lane="green", allow="read", extra=["--x"]),
-                             self.root), "requested")
+        self.assertEqual(cls(self.cat, omp, "allow", spec("omp", lane="green", allow="read", extra=["--x"]), self.root), "requested")
 
     def test_runs_as_is_not_a_flag_row(self):
-        h = {**hm.harness_by_id(self.cat, "claude"), "unix_user": EXISTING_OTHER,
-             "nono_profile": "/x"}
+        h = {**hm.harness_by_id(self.cat, "claude"), "unix_user": EXISTING_OTHER, "nono_profile": "/x"}
         sp = spec("claude", lane="green", extra=["--verbose"])
         self.assertEqual(cls(self.cat, h, "runs_as", sp, self.root), "os")
 
@@ -147,32 +141,19 @@ class ExtraDashWords(unittest.TestCase):
         # the cases flag-spotting missed: pi -t, a second claude
         # --permission-mode, a second codex --sandbox
         pi = hm.harness_by_id(self.cat, "pi")
-        self.assertEqual(cls(self.cat, pi, "lane",
-                             spec("pi", lane="green", extra=["-t", "read,bash"]),
-                             self.root), "requested")
+        self.assertEqual(cls(self.cat, pi, "lane", spec("pi", lane="green", extra=["-t", "read,bash"]), self.root), "requested")
         claude = hm.harness_by_id(self.cat, "claude")
-        self.assertEqual(cls(self.cat, claude, "lane",
-                             spec("claude", lane="green",
-                                  extra=["--permission-mode", "acceptEdits"]),
-                             self.root), "requested")
+        self.assertEqual(cls(self.cat, claude, "lane", spec("claude", lane="green", extra=["--permission-mode", "acceptEdits"]), self.root), "requested")
         codex = hm.harness_by_id(self.cat, "codex")
-        self.assertEqual(cls(self.cat, codex, "lane",
-                             spec("codex", lane="green",
-                                  extra=["--sandbox", "workspace-write"]),
-                             self.root), "requested")
+        self.assertEqual(cls(self.cat, codex, "lane", spec("codex", lane="green", extra=["--sandbox", "workspace-write"]), self.root), "requested")
 
     def test_known_bypass_extra_still_no_limit(self):
         claude = hm.harness_by_id(self.cat, "claude")
-        self.assertEqual(cls(self.cat, claude, "lane",
-                             spec("claude", lane="green",
-                                  extra=["--dangerously-skip-permissions"]),
-                             self.root), "")
+        self.assertEqual(cls(self.cat, claude, "lane", spec("claude", lane="green", extra=["--dangerously-skip-permissions"]), self.root), "")
 
     def test_non_dash_extra_changes_nothing(self):
         claude = hm.harness_by_id(self.cat, "claude")
-        self.assertEqual(cls(self.cat, claude, "lane",
-                             spec("claude", lane="green", extra=["fix", "the", "tests"]),
-                             self.root), "agent")
+        self.assertEqual(cls(self.cat, claude, "lane", spec("claude", lane="green", extra=["fix", "the", "tests"]), self.root), "agent")
 
 
 class LaneOwnValue(unittest.TestCase):
@@ -185,18 +166,14 @@ class LaneOwnValue(unittest.TestCase):
     def test_allow_on_the_permission_flag_overwrites_the_lane(self):
         pi = hm.harness_by_id(self.cat, "pi")
         # --allow re-uses --tools: a different value in force is not the lane's
-        self.assertEqual(cls(self.cat, pi, "lane",
-                             spec("pi", lane="green", allow="read,write"), self.root),
-                         "requested")
+        self.assertEqual(cls(self.cat, pi, "lane", spec("pi", lane="green", allow="read,write"), self.root), "requested")
         # the same value keeps it
-        self.assertEqual(cls(self.cat, pi, "lane",
-                             spec("pi", lane="green", allow="read"), self.root), "agent")
+        self.assertEqual(cls(self.cat, pi, "lane", spec("pi", lane="green", allow="read"), self.root), "agent")
 
     def test_allow_on_another_flag_does_not(self):
         omp = hm.harness_by_id(self.cat, "omp")
         # omp's allow flag is --tools; its permission flag is --approval-mode
-        self.assertEqual(cls(self.cat, omp, "lane",
-                             spec("omp", lane="green", allow="read"), self.root), "agent")
+        self.assertEqual(cls(self.cat, omp, "lane", spec("omp", lane="green", allow="read"), self.root), "agent")
 
 
 class EqualsForm(unittest.TestCase):
@@ -245,8 +222,7 @@ class BypassClasses(unittest.TestCase):
         self.assertEqual(cls(self.cat, self.claude, "lane", sp, self.root), "")
 
     def test_bypass_via_extra_strips_the_same_rows(self):
-        sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"],
-                  extra=["--dangerously-skip-permissions"])
+        sp = spec("claude", lane="green", allow="Read", deny="Bash", dirs=["/tmp"], extra=["--dangerously-skip-permissions"])
         self.assertEqual(cls(self.cat, self.claude, "allow", sp, self.root), "")
         self.assertEqual(cls(self.cat, self.claude, "dirs", sp, self.root), "")
         self.assertEqual(cls(self.cat, self.claude, "deny", sp, self.root), "requested")
@@ -255,25 +231,14 @@ class BypassClasses(unittest.TestCase):
     def test_a_word_containing_bypass_is_not_one(self):
         # a prompt word, a flag value's text, and a --add-dir path that merely
         # contain "bypass" are not bypass flags
-        self.assertEqual(cls(self.cat, self.claude, "lane",
-                             spec("claude", lane="green", extra=["bypass"]), self.root),
-                         "agent")
-        self.assertEqual(cls(self.cat, self.claude, "lane",
-                             spec("claude", lane="green",
-                                  extra=["--note", "bypass=x"]),
-                             self.root), "requested")  # a dash word, not a bypass
-        self.assertEqual(cls(self.cat, self.claude, "lane",
-                             spec("claude", lane="green", dirs=["/src/bypass"]),
-                             self.root), "agent")
+        self.assertEqual(cls(self.cat, self.claude, "lane", spec("claude", lane="green", extra=["bypass"]), self.root), "agent")
+        self.assertEqual(
+            cls(self.cat, self.claude, "lane", spec("claude", lane="green", extra=["--note", "bypass=x"]), self.root), "requested"
+        )  # a dash word, not a bypass
+        self.assertEqual(cls(self.cat, self.claude, "lane", spec("claude", lane="green", dirs=["/src/bypass"]), self.root), "agent")
         # whole words and known values still are
-        self.assertEqual(cls(self.cat, self.claude, "lane",
-                             spec("claude", lane="green",
-                                  extra=["--dangerously-skip-permissions"]),
-                             self.root), "")
-        self.assertEqual(cls(self.cat, self.claude, "lane",
-                             spec("claude", lane="green",
-                                  extra=["--permission-mode", "bypassPermissions"]),
-                             self.root), "")
+        self.assertEqual(cls(self.cat, self.claude, "lane", spec("claude", lane="green", extra=["--dangerously-skip-permissions"]), self.root), "")
+        self.assertEqual(cls(self.cat, self.claude, "lane", spec("claude", lane="green", extra=["--permission-mode", "bypassPermissions"]), self.root), "")
 
 
 class CheckRunsAs(unittest.TestCase):
@@ -291,26 +256,27 @@ class CheckRunsAs(unittest.TestCase):
         return rc, buf.getvalue()
 
     def test_place_account_means_no_false_raise_warning(self):
-        cat = {**self.cat,
-               "places": {"lab": {"cwd": tempfile.mkdtemp(), "unix_user": EXISTING_OTHER,
-                                  "nono_profile": "/x"}},
-               "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}]}
+        cat = {
+            **self.cat,
+            "places": {"lab": {"cwd": tempfile.mkdtemp(), "unix_user": EXISTING_OTHER, "nono_profile": "/x"}},
+            "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}],
+        }
         rc, out = self.check(cat)
         self.assertEqual(rc, 0, out)
         self.assertNotIn("enforce.runs_as", out)
 
     def test_defaults_account_means_no_false_raise_warning(self):
-        cat = {**self.cat,
-               "defaults": {**self.cat.get("defaults", {}), "unix_user": EXISTING_OTHER,
-                            "nono_profile": "/x"},
-               "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}]}
+        cat = {
+            **self.cat,
+            "defaults": {**self.cat.get("defaults", {}), "unix_user": EXISTING_OTHER, "nono_profile": "/x"},
+            "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}],
+        }
         rc, out = self.check(cat)
         self.assertEqual(rc, 0, out)
         self.assertNotIn("enforce.runs_as", out)
 
     def test_no_account_anywhere_still_warns(self):
-        cat = {**self.cat,
-               "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}]}
+        cat = {**self.cat, "harness": [{"id": "w", "kind": "pi", "enforce": {"runs_as": "os"}}]}
         rc, out = self.check(cat)
         self.assertIn("enforce.runs_as 'os' raises", out)
 
@@ -321,10 +287,13 @@ class DryRunContract(unittest.TestCase):
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.env = mock.patch.dict(os.environ, {
-            "COWBELL_CONFIG_DIR": str(self.tmp / "cfg"),
-            "COWBELL_STATE_DIR": str(self.tmp / "state"),
-        })
+        self.env = mock.patch.dict(
+            os.environ,
+            {
+                "COWBELL_CONFIG_DIR": str(self.tmp / "cfg"),
+                "COWBELL_STATE_DIR": str(self.tmp / "state"),
+            },
+        )
         self.env.start()
         self.addCleanup(self.env.stop)
         self.cat = load_seed()
@@ -335,12 +304,14 @@ class DryRunContract(unittest.TestCase):
         self.addCleanup(self._color.stop)
 
     def _patches(self):
-        return (mock.patch.object(hm, "installed", return_value=True),
-                mock.patch.object(hm, "seat_file", return_value=None),
-                mock.patch.object(hm, "trust_available", return_value=False),
-                mock.patch.object(hm, "launch"),
-                mock.patch.object(hm, "run_requires"),
-                mock.patch.object(hm, "ensure_accepted"))
+        return (
+            mock.patch.object(hm, "installed", return_value=True),
+            mock.patch.object(hm, "seat_file", return_value=None),
+            mock.patch.object(hm, "trust_available", return_value=False),
+            mock.patch.object(hm, "launch"),
+            mock.patch.object(hm, "run_requires"),
+            mock.patch.object(hm, "ensure_accepted"),
+        )
 
     def run_dry(self, hid="claude", **kw):
         pi, sf, ta, launch, rr, ea = self._patches()
@@ -365,8 +336,7 @@ class DryRunContract(unittest.TestCase):
         buf = io.StringIO()
         with pi, sf, ta, launch, rr, ea, contextlib.redirect_stdout(buf):
             with self.assertRaises(SystemExit) as cm:
-                hm.cmd_new(self.ctx, self.cat, "claude", dry_run=True,
-                           root="/cowbell-no-such-dir")
+                hm.cmd_new(self.ctx, self.cat, "claude", dry_run=True, root="/cowbell-no-such-dir")
         self.assertIn("is not a directory", str(cm.exception))
         self.assertEqual(buf.getvalue(), "")  # refused before the sheet
 
@@ -375,8 +345,7 @@ class DryRunContract(unittest.TestCase):
         buf = io.StringIO()
         with pi, sf, ta, launch, rr, ea, contextlib.redirect_stdout(buf):
             with self.assertRaises(SystemExit) as cm:
-                hm.cmd_new(self.ctx, self.cat, "claude", dry_run=True, lane="green",
-                           extra=["a\nb"])
+                hm.cmd_new(self.ctx, self.cat, "claude", dry_run=True, lane="green", extra=["a\nb"])
         self.assertIn("control character", str(cm.exception))
         self.assertIn("'a\\nb'", str(cm.exception))  # repr'd: no raw control char
 
@@ -402,8 +371,7 @@ class DryRunContract(unittest.TestCase):
         self.assertIn("schema 2", str(cm.exception))
 
     def test_names_what_it_did_not_run(self):
-        h = {"id": "w", "kind": "pi", "trust_tool": "w", "models": [],
-             "requires": [["true"]], "check": ["true"]}
+        h = {"id": "w", "kind": "pi", "trust_tool": "w", "models": [], "requires": [["true"]], "check": ["true"]}
         cat = {**self.cat, "harness": self.cat["harness"] + [h]}
         pi, sf, ta, launch, rr, ea = self._patches()
         buf = io.StringIO()
@@ -425,26 +393,19 @@ class DryRunContract(unittest.TestCase):
         # model, effort, dirs and the passthrough all reach the command the
         # sheet shows — the one the launch would run
         d = os.path.realpath(tempfile.mkdtemp())
-        out = self.run_dry(model="claude-opus-5", effort="high", lane="green",
-                           dirs=[d], extra=["--verbose", "notes"])
+        out = self.run_dry(model="claude-opus-5", effort="high", lane="green", dirs=[d], extra=["--verbose", "notes"])
         # the wrap may split the command over lines; join it back
         idx = out.splitlines().index(next(x for x in out.splitlines() if x.strip().startswith("$")))
         cmd = " ".join(x.strip() for x in out.splitlines()[idx:] if not x.strip().startswith("!"))
         cmd = cmd.removeprefix("$ ").strip()
-        self.assertEqual(
-            cmd,
-            f"claude --session-id <new id> --model claude-opus-5 --effort high "
-            f"--permission-mode plan --add-dir {d} --verbose notes --name claude")
+        self.assertEqual(cmd, f"claude --session-id <new id> --model claude-opus-5 --effort high --permission-mode plan --add-dir {d} --verbose notes --name claude")
         # and the lane row still shows what the dash-word passthrough did to it
         self.assertIn("permissions    green · requested", out)
 
     def test_defaults_unix_user_on_the_runs_as_row(self):
-        cat = {**self.cat,
-               "defaults": {**self.cat.get("defaults", {}), "unix_user": EXISTING_OTHER,
-                            "nono_profile": "/x"}}
+        cat = {**self.cat, "defaults": {**self.cat.get("defaults", {}), "unix_user": EXISTING_OTHER, "nono_profile": "/x"}}
         h = hm.harness_by_id(cat, "claude")
-        body, _, _, _ = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"),
-                                      self.root, cols=80)
+        body, _, _, _ = hm.sheet_body(cat, h, spec("claude", name="p", lane="green"), self.root, cols=80)
         self.assertIn(f"     runs as        {EXISTING_OTHER} · os", body)
 
 
@@ -463,10 +424,8 @@ class JoinedReview(unittest.TestCase):
         self.assertEqual(got, {"lane": "agent", "allow": "", "deny": "requested", "dirs": ""})
 
     def test_dirs_claim_nothing_on_a_codex_lane_with_no_sandbox(self):
-        for words in (["-sdanger-full-access"], ["-c", 'sandbox_mode="danger-full-access"'],
-                      ["-c", "default_permissions=:danger-full-access"]):
-            cat = {**self.cat, "lanes": {**self.cat["lanes"],
-                                         "codex": {**self.cat["lanes"]["codex"], "yellow": words}}}
+        for words in (["-sdanger-full-access"], ["-c", 'sandbox_mode="danger-full-access"'], ["-c", "default_permissions=:danger-full-access"]):
+            cat = {**self.cat, "lanes": {**self.cat["lanes"], "codex": {**self.cat["lanes"]["codex"], "yellow": words}}}
             with self.subTest(words=words):
                 sp = spec("codex", lane="yellow", dirs=["/tmp"])
                 self.assertEqual(hm.limit_enforcement(cat, hm.harness_by_id(cat, "codex"), "dirs", sp, self.root), "")
@@ -482,8 +441,7 @@ class JoinedReview(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"COWBELL_STATE_DIR": d}):
             hm.boundaries_path().write_text("[]")
             with self.assertRaisesRegex(SystemExit, "not a session boundary file"):
-                hm.cmd_new(hm.Ctx(cwd=self.root, live=hm.LiveSource()), self.cat, "claude",
-                           root=self.root, dry_run=True)
+                hm.cmd_new(hm.Ctx(cwd=self.root, live=hm.LiveSource()), self.cat, "claude", root=self.root, dry_run=True)
 
 
 class GrilledRows(unittest.TestCase):
@@ -526,9 +484,11 @@ class GrilledRows(unittest.TestCase):
     def test_the_launch_preview_does_not_call_a_pre_approval_a_limit(self):
         for hid, label in (("claude", "pre-approved:"), ("grok", "pre-approved:"), ("omp", "tools allow:")):
             out = io.StringIO()
-            with mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd), \
-                    mock.patch.object(hm, "ask", return_value=""), \
-                    contextlib.redirect_stdout(out):
+            with (
+                mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd),
+                mock.patch.object(hm, "ask", return_value=""),
+                contextlib.redirect_stdout(out),
+            ):
                 hm.preview_harness_launch(self.cat, {**hm.harness_by_id(self.cat, hid), "tools_allow": "Read"}, self.root)
             text = hm.ANSI_RE.sub("", out.getvalue())
             self.assertIn(label, text)
@@ -540,24 +500,20 @@ class GrilledRows(unittest.TestCase):
         self.assertNotIn(words, self.sheet("codex", lane="yellow", dirs=["/tmp"])[1])
         self.assertNotIn(words, self.sheet("codex", lane="green")[1])
         codex = hm.harness_by_id(self.cat, "codex")
-        for argv in (["-s", "read-only"], ["-sread-only"], ["--sandbox=read-only"], ["-c", "sandbox_mode=read-only"],
-                     ["-c", 'sandbox_mode="read-only"']):
+        for argv in (["-s", "read-only"], ["-sread-only"], ["--sandbox=read-only"], ["-c", "sandbox_mode=read-only"], ["-c", 'sandbox_mode="read-only"']):
             with self.subTest(argv=argv):
                 self.assertIn(words, hm.codex_notes(codex, ["codex"] + argv, True, False))
-        self.assertNotIn(words, hm.codex_notes(codex, ["codex", "-s", "workspace-write", "--add-dir", "/x/read-only"],
-                                               True, False))
+        self.assertNotIn(words, hm.codex_notes(codex, ["codex", "-s", "workspace-write", "--add-dir", "/x/read-only"], True, False))
 
     def test_an_unknown_allow_flag_is_only_requested(self):
         h = {**hm.harness_by_id(self.cat, "claude"), "tools_allow_flag": "--allow-tool"}
         sp = spec("claude", lane="yellow", allow="Read")
         self.assertEqual(hm.limit_enforcement(self.cat, h, "allow", sp, self.root), "requested")
-        self.assertEqual(hm.limit_enforcement(self.cat, {**h, "tools_allow_flag": "--tools"}, "allow", sp, self.root),
-                         "agent")
+        self.assertEqual(hm.limit_enforcement(self.cat, {**h, "tools_allow_flag": "--tools"}, "allow", sp, self.root), "agent")
 
     def test_a_walled_codex_says_its_own_sandbox_may_fail(self):
         words = "own sandbox may fail inside this wall"
-        rows = [{**h, "nono_profile": "/p.json", "unix_user": "nobody"} if h["id"] == "codex" else h
-                for h in self.cat["harness"]]
+        rows = [{**h, "nono_profile": "/p.json", "unix_user": "nobody"} if h["id"] == "codex" else h for h in self.cat["harness"]]
         with mock.patch.object(hm, "unix_confine", side_effect=lambda cat, root, cmd, h=None: cmd):
             self.assertIn(words, self.sheet("codex", {**self.cat, "harness": rows}, lane="yellow")[1])
             self.assertNotIn(words, self.sheet("codex", {**self.cat, "harness": rows}, lane="red")[1])

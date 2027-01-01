@@ -6,6 +6,7 @@ old folder-wide value (the place's, else [defaults]') fails them. The
 byte-identical test is the opposite guard: with no account anywhere, a start
 row must read exactly as it did before.
 """
+
 import contextlib
 import io
 import json
@@ -25,9 +26,17 @@ ROOT = os.path.realpath(tempfile.mkdtemp())
 
 def _h(hid, **kw):
     """A catalog harness row. `command` marks it a wrapper so nothing launches."""
-    return {"id": hid, "kind": "pi", "title": f"{hid} runner", "family": "oll",
-            "egress": "vendor", "trust_tool": hid, "models": [],
-            "command": f"/nonexistent/{hid}", **kw}
+    return {
+        "id": hid,
+        "kind": "pi",
+        "title": f"{hid} runner",
+        "family": "oll",
+        "egress": "vendor",
+        "trust_tool": hid,
+        "models": [],
+        "command": f"/nonexistent/{hid}",
+        **kw,
+    }
 
 
 def _cat(harnesses, defaults=None, places=None):
@@ -38,13 +47,11 @@ def _cat(harnesses, defaults=None, places=None):
 
 
 def _startable(hid, title=None):
-    return {"harness": hid, "kind": "pi", "title": title or f"{hid} runner",
-            "installed": True, "trust": {"verdict": "ok"}}
+    return {"harness": hid, "kind": "pi", "title": title or f"{hid} runner", "installed": True, "trust": {"verdict": "ok"}}
 
 
 def _reg(*startable):
-    return {"root": ROOT, "subject": "", "live": [], "cold": [],
-            "startable": list(startable), "absent": []}
+    return {"root": ROOT, "subject": "", "live": [], "cold": [], "startable": list(startable), "absent": []}
 
 
 def line(reg, hid, **kw):
@@ -116,9 +123,9 @@ class StartRowAccount(unittest.TestCase):
             self.assertEqual([c["line"] for c in hm.picker_choices(reg, [], **kw)], base)
         self.assertNotIn("runs as", line(reg, "pi", cat=cat))
         # the status listing's ABSENT legend is untouched too
-        text = hm.render_registry({"root": ROOT, "subject": "", "live": [], "cold": [],
-                                   "absent": [{"harness": "pi", "egress": "vendor",
-                                               "installed": True, "trust": {"verdict": "ok"}}]})
+        text = hm.render_registry(
+            {"root": ROOT, "subject": "", "live": [], "cold": [], "absent": [{"harness": "pi", "egress": "vendor", "installed": True, "trust": {"verdict": "ok"}}]}
+        )
         self.assertNotIn("runs as", text)
 
     def test_harness_account(self):
@@ -149,8 +156,7 @@ class StartRowAccount(unittest.TestCase):
 
     def test_a_row_with_its_own_cwd_outside_the_place_is_not_given_the_place_account(self):
         # the launch moves to the row's own cwd before the place is looked up
-        with tempfile.TemporaryDirectory() as own, \
-                mock.patch.object(hm, "_uid_owns", return_value=True):
+        with tempfile.TemporaryDirectory() as own, mock.patch.object(hm, "_uid_owns", return_value=True):
             cat = at(_cat([_h("pi", cwd=os.path.realpath(own))]))
             self.assertEqual(hm._runs_as(cat["cat"], cat["cat"]["harness"][0], ROOT), ("", False))
             text = line(_reg(_startable("pi")), "pi", **cat)
@@ -182,9 +188,9 @@ class StartRowAccount(unittest.TestCase):
         cat = _cat([_h("pi", unix_user="a" * 40)])
         row, plain = drawn(_reg(_startable("pi")), "pi", 80, cat=cat)
         self.assertLessEqual(hm.visible_len(row), 80)
-        self.assertIn("runs as a", plain)    # the harness's account survives, shortened
+        self.assertIn("runs as a", plain)  # the harness's account survives, shortened
         self.assertIn("…", plain)
-        self.assertIn("pi runner", plain)    # the title was not cut
+        self.assertIn("pi runner", plain)  # the title was not cut
 
     def test_long_account_at_56_columns(self):
         cat = _cat([_h("pi", unix_user="a" * 40)])
@@ -198,8 +204,8 @@ class StartRowAccount(unittest.TestCase):
         cat = _cat([_h("pi", unix_user="a" * 40)])
         row, plain = drawn(_reg(_startable("pi", title="t" * 30)), "pi", 56, cat=cat)
         self.assertLessEqual(hm.visible_len(row), 56)
-        self.assertNotIn("runs as", plain)   # the cell is gone entirely
-        self.assertIn("…", plain)            # and only then did the title give
+        self.assertNotIn("runs as", plain)  # the cell is gone entirely
+        self.assertIn("…", plain)  # and only then did the title give
         # a wider row still names the harness's own account, never a folder value
         _, wide = drawn(_reg(_startable("pi", title="t" * 30)), "pi", 80, cat=cat)
         self.assertIn("runs as a", wide)
@@ -217,14 +223,15 @@ class NewOptionsAccount(unittest.TestCase):
         self.inner = os.path.realpath(tempfile.mkdtemp())
 
     def test_rows_fit_the_terminal(self):
-        cat = {"harness": [_h("first", title="t" * 24), _h("second", title="t" * 24)],
-               "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
+        cat = {"harness": [_h("first", title="t" * 24), _h("second", title="t" * 24)], "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
         for cols in (70, 84, 100):
-            with mock.patch.object(hm, "installed", return_value=True), \
-                 mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}), \
-                 mock.patch.object(hm, "tui_ok", return_value=True), \
-                 mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((cols, 24))), \
-                 mock.patch.object(hm, "menu", return_value=("cancel", 0)) as menu:
+            with (
+                mock.patch.object(hm, "installed", return_value=True),
+                mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}),
+                mock.patch.object(hm, "tui_ok", return_value=True),
+                mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((cols, 24))),
+                mock.patch.object(hm, "menu", return_value=("cancel", 0)) as menu,
+            ):
                 hm.wizard(mock.Mock(mode="here"), cat, self.inner)
             drawn_rows = [hm.ANSI_RE.sub("", x) for x in menu.call_args[0][0] if "ttt" in x]
             self.assertEqual(len(drawn_rows), 2)
@@ -232,18 +239,19 @@ class NewOptionsAccount(unittest.TestCase):
                 self.assertLessEqual(len(x), cols, x)
 
     def test_wizard_rows(self):
-        cat = {"harness": [_h("walled", unix_user="h-user"), _h("plain")],
-               "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
+        cat = {"harness": [_h("walled", unix_user="h-user"), _h("plain")], "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
         seen = {}
 
         def fake_choose(*a, **k):
             seen["rows"] = a[1]
             return None
 
-        with mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((120, 24))), \
-             mock.patch.object(hm, "installed", return_value=True), \
-             mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}), \
-             mock.patch.object(hm, "choose", side_effect=fake_choose):
+        with (
+            mock.patch.object(hm.shutil, "get_terminal_size", return_value=os.terminal_size((120, 24))),
+            mock.patch.object(hm, "installed", return_value=True),
+            mock.patch.object(hm, "trust_match", return_value={"verdict": "ok"}),
+            mock.patch.object(hm, "choose", side_effect=fake_choose),
+        ):
             self.assertFalse(hm.wizard(mock.Mock(mode="here"), cat, self.inner))
         rows = [hm.ANSI_RE.sub("", r) for r in seen["rows"]]
         walled = next(r for r in rows if r.startswith("walled"))
@@ -271,8 +279,7 @@ class JsonRunsAs(unittest.TestCase):
         return reg, {r["harness"]: r for r in json.loads(buf.getvalue())["new"]}
 
     def test_runs_as_per_row_and_resolved_uid_unchanged(self):
-        cat = {"harness": [_h("walled", unix_user="h-user"), _h("plain")],
-               "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
+        cat = {"harness": [_h("walled", unix_user="h-user"), _h("plain")], "places": {"lab": {"cwd": self.inner, "unix_user": "guest"}}}
         reg, new = self._payload(cat)
         self.assertEqual(reg["resolved_uid"], "guest")  # folder-level, as before
         self.assertEqual(new["walled"]["uid"], "h-user")
