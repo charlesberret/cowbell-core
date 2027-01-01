@@ -12,8 +12,10 @@ This table describes **what cowbell passes on the command line**, not
 everything the agent can do. A flag absent here means cowbell does not pass
 it; the agent's own defaults and capabilities still apply. The class
 judgements rest on the flags cowbell passes and each vendor's documentation
-(linked below) — they were not measured by running each agent. No Codex lane
-has been run, fresh, resumed or behind a wall.
+(linked below) — they were not measured by running each agent. The exception is
+Codex's yellow lane: one fresh launch on macOS (codex-cli 0.173.0-alpha.4.1)
+wrote inside its folder and was refused a write to the folder beside it. The
+other Codex lanes, a resumed Codex and Codex behind a wall have not been run.
 
 | Harness | Resume | Model | Effort | Tools allow | Tools deny | Other directories | Lanes g·y·r | Seat file | Preset class g·y·r |
 |---|---|---|---|---|---|---|---|---|---|
