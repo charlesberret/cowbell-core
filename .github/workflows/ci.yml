@@ -51,7 +51,7 @@ jobs:
           python-version: "3.12"
       - name: build wheel
         run: |
-          python -m pip install build pipx
+          python -m pip install build
           python -m build
       - name: installed console script matches cowbell.py and --help exits 0
         run: |
@@ -60,10 +60,13 @@ jobs:
           test "$#" -eq 1
           test -f "$1"
           expected=$(python -c 'import pathlib, re; text = pathlib.Path("cowbell.py").read_text(); match = re.search(r"(?m)^__version__ = \"([^\"]+)\"", text); print("cowbell " + match.group(1))')
-          out=$(python -m pipx run --spec "$1" cowbell --version)
+          # A plain venv: pipx refuses the runner's Python, whose parent /opt is world-writable.
+          python -m venv "$RUNNER_TEMP/cowbell"
+          "$RUNNER_TEMP/cowbell/bin/python" -m pip install "$1"
+          out=$("$RUNNER_TEMP/cowbell/bin/cowbell" --version)
           printf '%s\n' "$out"
           test "$out" = "$expected"
-          python -m pipx run --spec "$1" cowbell --help >/dev/null
+          "$RUNNER_TEMP/cowbell/bin/cowbell" --help >/dev/null
 
   public-surface:
     name: public-surface
