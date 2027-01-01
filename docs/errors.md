@@ -499,6 +499,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Set `unix_user` on the same harness row, or remove its wall fields. |
 | Source | `cowbell.py` |
 
+### refused — {} cannot deny {!r}: {}
+
+| | |
+|--|--|
+| Message | `cowbell: refused — {} cannot deny {!r}: {}` |
+| Cause | A deny list was asked for (`--deny`, or `tools_deny` on the harness) and would not reach the agent: the harness has no `tools_deny_flag`, or it is a wrapper and the list is not the one its own row sets. Resume and `--dry-run` refuse the same way. |
+| Fix | Drop the deny list (for a session recorded with one, set `tools deny` to none on its launch sheet), or set `tools_deny_flag` to the agent's own flag. For a wrapper, set `tools_deny` and `tools_deny_flag` on its row. |
+| Source | `cowbell.py` |
+
 ### refused — {} on {}: blocked {} (T4 under-clearance)
 
 | | |
@@ -515,6 +524,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Message | `cowbell: refused — {}: requires must be a list of argvs (lists of strings)` |
 | Cause | The harness's `requires` is not a list of argvs: a bare string (as the whole value or as an entry), an empty entry, or an entry holding non-strings. It is checked whole, so no entry runs. `cowbell catalog --check` reports the same rule as `harness {}: requires must be a list of argvs (lists of strings)`. |
 | Fix | Make `requires` a list of argvs, each a list of strings: `requires = [["model-server", "status"]]`. |
+| Source | `cowbell.py` |
+
+### refused — {} ran as {}; resuming it now resolves to {}. Restore the cat...
+
+| | |
+|--|--|
+| Message | `cowbell: refused — {} ran as {}; resuming it now resolves to {}. Restore the catalog entry or folder it ran under, or start a new session.` |
+| Cause | A launch cowbell made records the unix account and wall the session ran under in `boundaries.json` in the state dir (keyed by session id: harness, `uid`, `wall` — a door wall records `door:<command path>`), and the catalog now resolves to a different account, a different wall, or none — the resume would silently come back across a different boundary. |
+| Fix | Restore the catalog entry it ran under (the harness, place, or `[defaults]` `unix_user`/`nono_profile`/`wall`/`command`), or start a new session with `cowbell new`. Some sessions have no record and resume as before, with no check: those launched before this record existed, those cowbell did not start, a new conversation inside a running session (a new id), an agent started in the current terminal whose session id cowbell does not choose (a harness with no `session_id_flag`, and every wrapper or door), one that exited before cowbell saw its session id in herdr, and one herdr itself restarted, which cowbell attaches to unchecked. The record catches catalog changes; it is not tamper protection — whoever can write the state directory can delete or rewrite it, and it does not notice a profile's contents changed at the same path, a door or wrapper script's contents or its own private sandbox, `nono_proxy_port`/`--allow-cwd` changes, or the lane's flags (taken from today's catalog). |
 | Source | `cowbell.py` |
 
 ### refused — {} requires {!r}, which exited {}
@@ -801,8 +819,17 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: {} uses harness {!r} which may not resume in {}` |
-| Cause | Harness id, install, or catalog field does not match what you asked for. |
-| Fix | Run `cowbell catalog`, install the agent CLI, or adjust harness/place settings. |
+| Cause | The harness the sitting was recorded under is gone from the catalog or not admitted by this place's `allow_harness`. For a session with a ledger record in `boundaries.json`, only the harness id the record names may resume it — there is no fallback to another harness of the same kind. |
+| Fix | Restore the harness to the catalog or the place's `allow_harness`, or start a new session with `cowbell new`. |
+| Source | `cowbell.py` |
+
+### {}: not a session boundary file
+
+| | |
+|--|--|
+| Message | `cowbell: {}: not a session boundary file` |
+| Cause | `boundaries.json` in the state directory is valid JSON but not the record of accounts and walls cowbell writes there. |
+| Fix | Restore the file from a backup if you have one. Moving it away lets cowbell run, but every session recorded in it then resumes with no account or wall check. |
 | Source | `cowbell.py` |
 
 ### {}: empty catalog
@@ -819,7 +846,7 @@ CI enforces that every template extracted from source appears below (see `tests/
 | | |
 |--|--|
 | Message | `cowbell: {}: {}` |
-| Cause | A state or catalog file could not be opened or parsed; the first slot names the file, the second the OS or format error (for example `not a regular file` on a fifo or device, `Permission denied`, `not valid UTF-8`). |
+| Cause | A state or catalog file could not be opened or parsed (`roster.json`, `boundaries.json`, `pins.json`, the catalog); the first slot names the file, the second the OS or format error (for example `not a regular file` on a fifo or device, `Permission denied`, `not valid UTF-8`). |
 | Fix | Replace the named file with a regular file cowbell can read, or remove it and let cowbell recreate it. |
 | Source | `cowbell.py` |
 
@@ -877,6 +904,42 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
 | Source | `cowbell.py` |
 
+### harness {}: enforce must be a table of row names to classes
+
+| | |
+|--|--|
+| Message | `harness {}: enforce must be a table of row names to classes` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} is not a limit row
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} is not a limit row` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} {!r} is not a class (os, agent or requested)
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} {!r} is not a class (os, agent or requested)` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
+### harness {}: enforce.{} {!r} raises {} — overrides may only lower
+
+| | |
+|--|--|
+| Message | `harness {}: enforce.{} {!r} raises {} — overrides may only lower` |
+| Cause | The harness catalog fails `cowbell catalog --check` validation. |
+| Fix | Edit `harnesses.toml` to satisfy the constraint named in the message. |
+| Source | `cowbell.py` |
+
 ### harness {}: effort {!r} set but no effort_flag
 
 | | |
@@ -929,6 +992,15 @@ CI enforces that every template extracted from source appears below (see `tests/
 | Message | `harness {}: requires must be a list of argvs (lists of strings)` |
 | Cause | The row's `requires` is not a list of non-empty lists of strings. A bare string, as the whole value or as an entry, is refused, not wrapped into one argv; at launch the same rule refuses the row (see `requires must be a list of argvs`). |
 | Fix | Write `requires = [["model-server", "status"]]`, not `requires = "model-server status"` or `requires = ["model-server"]`. |
+| Source | `cowbell.py` |
+
+### harness {}: tools_deny has no tools_deny_flag, so every launch is refused
+
+| | |
+|--|--|
+| Message | `harness {}: tools_deny has no tools_deny_flag, so every launch is refused` |
+| Cause | `catalog --check` found a deny list on a harness that has no flag to pass it with. |
+| Fix | Set `tools_deny_flag` to the agent's own flag, or remove `tools_deny`. |
 | Source | `cowbell.py` |
 
 ### harness {}: unknown egress {!r}

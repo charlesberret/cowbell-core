@@ -83,6 +83,7 @@ def agent(pane, kind, cwd, status="idle", title="", sid="s1"):
 _SENTINEL_DIR = None
 _SENTINEL_LOG = None
 _SAVED_DEBUG = None
+_SAVED_XDG = {}
 
 
 def setUpModule():
@@ -99,9 +100,19 @@ def setUpModule():
     stub.chmod(0o755)
     os.environ["HERDR_BIN_PATH"] = str(stub)
     os.environ["HERDR_SOCKET_PATH"] = str(base / "no.sock")
+    # the fallback once a test drops COWBELL_STATE_DIR or COWBELL_CONFIG_DIR: never the
+    # developer's own ~/.local/state/cowbell and ~/.config/cowbell
+    for var, sub in (("XDG_STATE_HOME", "state"), ("XDG_CONFIG_HOME", "config")):
+        _SAVED_XDG[var] = os.environ.get(var)
+        os.environ[var] = str(base / sub)
 
 
 def tearDownModule():
+    for var, old in _SAVED_XDG.items():
+        if old is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = old
     if _SAVED_DEBUG is not None:
         os.environ["COWBELL_DEBUG"] = _SAVED_DEBUG
     if _SENTINEL_DIR:
@@ -156,7 +167,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(hm.unique_name("a", {"a", "a-2"}), "a-3")
 
 
-class Flags(unittest.TestCase):
+class JsonFlag(unittest.TestCase):
     def test_json_flag(self):
         opts, pos = hm.parse_flags(["--json", "--place", "lobby"])
         self.assertTrue(opts.get("json"))
@@ -699,12 +710,9 @@ class Paths(unittest.TestCase):
         for k in ("COWBELL_CONFIG_DIR", "COWBELL_STATE_DIR"):
             os.environ.pop(k)
         base = Path(self.tmp.name)
-        os.environ["XDG_CONFIG_HOME"], os.environ["XDG_STATE_HOME"] = str(base / "xc"), str(base / "xs")
-        try:
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(base / "xc"), "XDG_STATE_HOME": str(base / "xs")}):
             self.assertEqual(hm.config_dir(), base / "xc" / "cowbell")
             self.assertEqual(hm.state_dir(), base / "xs" / "cowbell")
-        finally:
-            os.environ.pop("XDG_CONFIG_HOME"); os.environ.pop("XDG_STATE_HOME")
 
     def test_env_dir_the_user_cannot_chmod_warns_instead_of_dying(self):
         # COWBELL_STATE_DIR naming a dir the user cannot chmod must warn, not traceback.
@@ -4468,6 +4476,7 @@ class PickerEdit(unittest.TestCase):
         self.state.mkdir()
         self.catalog = self.cfg / "harnesses.toml"
         shutil.copy2(self.SEED, self.catalog)
+        (self.state / "seed-fill.json").write_text(json.dumps({"schema": 1, "ids": ["devin", "droid"]}) + "\n")
         self.env = {"COWBELL_CONFIG_DIR": str(self.cfg), "COWBELL_STATE_DIR": str(self.state)}
         self.saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)

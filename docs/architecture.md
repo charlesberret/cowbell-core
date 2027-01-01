@@ -81,6 +81,12 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
 - `cmd_registry` renders the same partition as the long-form `status` listing,
   or `--json` (verified: `cowbell.py` `cmd_registry()`, `registry_json()`,
   `render_registry()`).
+- `status --json` `new` rows carry `uid`, the unix account configured for that
+  start, resolved per harness by `confine_target` (`""` = the caller's own),
+  and `would_refuse`, true when the launch would refuse that account; the
+  registry's `resolved_uid` stays the folder-level value from the place or
+  `[defaults]` (verified: `cowbell.py` `registry_json()` `new_row()`,
+  `cmd_registry()`, `_runs_as()`).
 
 ## The picker
 
@@ -93,6 +99,10 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   `Resume` (cold rows that can resume), `New Session` (installed, allowed
   harnesses ranked by use here via `rank_harnesses`) (verified: `cowbell.py`
   `picker_choices()`, `build_registry()`; `README.md` "Where agents open").
+- A New Session row — and the `n` chooser — shows `runs as <account>` when the
+  harness, the place, or `[defaults]` sets `unix_user`, plus `account set by
+  this place` when the place is the level that named it (verified: `cowbell.py`
+  `picker_choices()`, `wizard()`, `_runs_as()`).
 - Input is mouse-first: `menu()`/`parse_input()` handle clicks, arrows, digits
   and hotkeys (`PICKER_HOTKEYS = "nwgae+ph-ro"`); the plain fallback prints the
   same list and reads a typed key (verified: `cowbell.py` `menu()`,
@@ -344,6 +354,27 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   allow/deny, extra dirs, seat file, inline `system_prompt`, grok `claim_flag`,
   then the resume spec and passthrough `extra` (verified: `cowbell.py`
   `build_argv()`, `effort_argv()`, `dirs_argv()`, `claim_argv()`).
+- `lane_caveat(h, argv)` reads the built argv for a one-line caveat to show
+  beside the command, in codex's `resolve_permission_config` precedence
+  (codex-rs `config/src/permission_config.rs`; profiles do not compose with
+  the older sandbox settings — learn.chatgpt.com/docs/permissions, 2026-12-30):
+  a `--sandbox`/`-s` flag, `--yolo` or the bypass flag sets
+  `sandbox_mode_override` and wins outright — `danger-full-access` says "codex
+  runs with no sandbox", another mode "codex permission profiles are ignored";
+  else a `-c`/`--config` `default_permissions=…` wins over any `sandbox_mode`
+  so the profile governs and nothing is said, except the built-in
+  `:danger-full-access`, which says "codex runs with no sandbox"; else a `-c`
+  `sandbox_mode=…` decides the same way — `--approve-for-me` appends that
+  override to the session flags (codex-rs `utils/cli/shared_options.rs`). A
+  managed `allowed_permission_profiles` requirement is the one exception: it
+  keeps profiles in force where this says they are ignored. And an empty
+  caveat is not evidence of a sandbox — config.toml and `--profile` are never
+  read, `-c` keys are trimmed but never unquoted, the scan stops at `--`, and
+  an unreadable or unknown mode says nothing (verified: `cowbell.py`
+  `lane_caveat()`, `harnesses.toml` `[lanes.codex]`). `codex_notes()` adds
+  what else can surprise: an approval or a codex rules file can lift the
+  sandbox, read-only drops `--add-dir`, and codex's own sandbox may not start
+  inside a nono wall.
 - `shell_join` refuses control characters rather than quoting them (verified:
   `cowbell.py` `shell_join()`, `CONTROL`).
 - `gate` runs the trust `match` verdict before `new`: `blocked` refuses,
@@ -365,6 +396,64 @@ cannot be checked from this tree is marked `DRAFT — needs maintainer check:`.
   own `cwd`, or the launch is inside a place owned by the dropping account;
   `nono_proxy_port` adds `--proxy-port` (verified: `cowbell.py`
   `unix_confine()`).
+- `confine_target` is the pure half of `unix_confine`: it resolves the account
+  and wall a launch would use (harness, then place, then `[defaults]`) and runs
+  every catalog-level refusal, while the host checks (account exists, wall file
+  and door trustworthy, `nono`/`agent-run` on PATH) stay in `unix_confine`
+  (verified: `cowbell.py` `confine_target()`, `unix_confine()`).
+- The boundary record belongs to the session, not a roster row:
+  `boundaries.json` in the state dir maps `{"schema": 1, "sessions":
+  {<session id>: {"harness", "uid", "wall"}}}`, loaded and saved exactly the
+  way `roster.json` is (`_open_regular`, schema check, `0600` temp file,
+  `O_EXCL|O_NOFOLLOW`, `os.replace`). A missing file is no records; an
+  unreadable or unparseable one refuses a resume the way a bad roster does.
+  Only a launch cowbell made writes it: `_record_here` and `raise_harness`,
+  with a door wall stored as `door:<command realpath>` so swapping one door
+  command for another is a changed wall (verified: `cowbell.py`
+  `boundaries_path()`, `load_boundaries()`, `save_boundaries()`,
+  `record_boundary()`, `_recorded_boundary()`, `_record_here()`,
+  `raise_harness()`).
+- A herdr launch can run before the session id exists: the row then carries
+  `pending_boundary` (`{"harness", "kind", "uid", "wall"}`) until `bind_sitting`
+  gives that row its first session id, in the same pane and of the launched
+  kind, and files it in the ledger; `unbind_sitting` and any other bind drop
+  it unrecorded.
+  Writers for sittings cowbell did not start (`cmd_adopt`, `pin_session_name`,
+  `remember_live`) compute no boundary; `cmd_adopt` files the one a launch
+  left waiting in that pane, or keeps it waiting when the id is still unknown. Renaming a harness renames it in the ledger
+  (verified: `cowbell.py` `bind_sitting()`, `file_pending()`,
+  `unbind_sitting()`, `cmd_adopt()`, `pin_session_name()`, `remember_live()`,
+  `rename_harness_refs()`).
+- Ledger writes take `boundaries.lock`, and a launch checks the ledger can be
+  read and written before it starts anything (verified: `cowbell.py`
+  `_boundaries_lock()`, `check_boundaries()`).
+- `cmd_enter` looks the target's session id up in the ledger, as a string. A
+  session id the roster knows resolves from the roster row first — it knows
+  the pane and sitting name a bare history hit does not. No record: the
+  resume behaves as before this feature. A record: only the harness id the
+  record names may run it — gone or not admitted refuses, no fallback by
+  kind — and `confine_target` must resolve to the record's `uid` and `wall`
+  or the resume refuses. Rows `build_registry` skips (live, already listed,
+  or not admitted) still claim their session id, so the picker cannot
+  re-offer the same session from history. The recorded values are untrusted
+  text: compared and printed through `CONTROL_WIDE` cleaning, never used to
+  pick an account or build a command (verified: `cowbell.py` `cmd_enter()`,
+  `build_registry()`, `boundary_record()`).
+- The boundary catches catalog changes; it is not tamper protection — whoever
+  can write the state directory can delete or rewrite the record. Sessions
+  launched before this record existed, sessions cowbell did not start, and a
+  new conversation inside a running session (a new session id) carry no
+  record and resume unchecked. So do an agent started in the current terminal
+  whose session id cowbell does not choose (a harness with no
+  `session_id_flag`, and every wrapper or door), and one that exits before
+  herdr shows cowbell its session id. It does not notice: a `nono_profile`'s
+  contents changed at the same path, a door or wrapper script's contents or
+  its own private sandbox, `nono_proxy_port` and `--allow-cwd` changes, and
+  the lane's flags, which come from today's catalog. Nor does it cover a
+  session herdr itself restarts, for instance after its server restarts:
+  herdr runs the agent's own resume command, without cowbell's account, wall
+  or lane flags, and `cowbell enter` then attaches to the running session
+  without checking the record.
 - DRAFT — needs maintainer check: what `agent-run`, `nono`, and a "door" command
   actually enforce — they are external binaries; this tree only verifies how
   cowbell invokes them.

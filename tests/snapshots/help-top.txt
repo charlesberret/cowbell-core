@@ -10,6 +10,7 @@ cowbell — pick an agent for this directory: running here, resume, or start new
                                 --spawn: start and return (assemblies raise N times). default: exec here
                                 --pen: a person asks for the place's own herdr pen (a new machine-list line)
                                 --split: a pane split instead of a new tab. `cowbell new -h` prints new's usage
+                                --dry-run: print the launch sheet and the exact command; start nothing
   cowbell enter <name>          focus if live, else resume
   cowbell rename <name-or-id> <new>  pin a session name; refresh will not replace it
   cowbell adopt [name] [--pane ID]  put a live sitting cowbell did not start on the roster

@@ -11,6 +11,7 @@
                                 --spawn: start and return (assemblies raise N times). default: exec here
                                 --pen: a person asks for the place's own herdr pen (a new machine-list line)
                                 --split: a pane split instead of a new tab. `cowbell new -h` prints new's usage
+                                --dry-run: print the launch sheet and the exact command; start nothing
   cowbell enter <name>          focus if live, else resume
   cowbell rename <name-or-id> <new>  pin a session name; refresh will not replace it
   cowbell adopt [name] [--pane ID]  put a live sitting cowbell did not start on the roster
@@ -51,7 +52,9 @@ if sys.version_info < (3, 11):
     )
     raise SystemExit(2)
 
+import contextlib
 import datetime as _dt
+import fcntl
 import json
 import os
 import re
@@ -702,8 +705,16 @@ def occupant_same(row: dict, agent: dict, tab_label: str = "") -> bool:
 
 
 def bind_sitting(row: dict, live: dict) -> None:
-    """Copy the live occupant's pane, session, kind, and cwd onto a roster row."""
-    sid = live.get("session_id") or ((live.get("agent_session") or {}).get("value") or "")
+    """Copy the live occupant's pane, session, kind, and cwd onto a roster row.
+
+    A row a herdr launch left `pending_boundary` on — the launch ran before the
+    session id was known — files it under the FIRST session id this bind gives the
+    row in the same pane, if the agent is the kind it launched. Any other bind drops it
+    unrecorded: the boundary belongs to the session the launch made, not to whichever session the pane has now."""
+    sid = str(live.get("session_id") or ((live.get("agent_session") or {}).get("value") or ""))
+    same_pane = str(row.get("pane_id") or "") == str(live.get("pane_id") or "")
+    if sid or not same_pane:
+        file_pending(row, sid, live.get("pane_id") or "", live.get("kind") or live.get("agent") or "")
     if sid:
         row["session_id"] = sid
     live_kind = live.get("kind") or live.get("agent") or ""
@@ -734,6 +745,7 @@ def unbind_sitting(row: dict) -> None:
     row["tab_id"] = ""
     row["workspace_id"] = ""
     row["session_id"] = ""
+    row.pop("pending_boundary", None)  # never learned its session's id: nothing to record
 
 
 def git_root(path: str) -> str | None:
@@ -1122,6 +1134,14 @@ def harness_by_id(cat: dict, hid: str) -> dict | None:
     return None
 
 
+def _resume_harness(cat: dict, r: dict) -> dict | None:
+    """The harness a resume of this roster row would run: its id, else the first harness of
+    its kind. Only for a session with no boundary record; a record names its harness."""
+    hid = r.get("harness") or r.get("kind") or ""
+    return harness_by_id(cat, hid) or next((x for x in cat.get("harness", []) if x.get("kind") == r.get("kind")),
+                                           None)
+
+
 def is_wrapper(h: dict) -> bool:
     return bool(h.get("command"))
 
@@ -1343,6 +1363,106 @@ def save_roster(rows: list[dict]) -> None:
     os.replace(tmp, p)
 
 
+def boundaries_path() -> Path:
+    return state_dir() / "boundaries.json"
+
+
+def boundaries_schema(p: Path | None = None) -> int:
+    p = p or boundaries_path()
+    try:
+        with _open_regular(p) as fh:
+            data = json.loads(fh.read())
+    except (OSError, ValueError):
+        return SCHEMA
+    return data.get("schema", SCHEMA) if isinstance(data, dict) else SCHEMA
+
+
+def load_boundaries() -> dict:
+    """Session id -> {"harness", "uid", "wall"}: the boundary each launch cowbell made ran
+    under. The record belongs to the session, not a roster row. An absent file is no
+    records; one that exists but cannot be read or parsed refuses the way the roster does."""
+    p = boundaries_path()
+    if not os.path.lexists(p):  # a dangling symlink is a file that cannot be read, not "no records"
+        return {"schema": SCHEMA, "sessions": {}}
+    try:
+        with _open_regular(p) as fh:
+            data = json.loads(fh.read())
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"cowbell: {p}: {_file_error(e)}")
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    # a file that parses but is not a ledger must not read as "no records": that would
+    # resume every recorded session unchecked
+    if not isinstance(sessions, dict) or not all(isinstance(x, dict) for x in sessions.values()):
+        raise SystemExit(f"cowbell: {p}: not a session boundary file")
+    return {"schema": SCHEMA, "sessions": sessions}
+
+
+@contextlib.contextmanager
+def _boundaries_lock():
+    """One writer at a time: two launches read, add and replace the same file."""
+    p = state_dir() / "boundaries.lock"
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as e:
+        raise SystemExit(f"cowbell: {p}: {_file_error(e)}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_boundaries() -> None:
+    """Refuse before a launch starts anything when its boundary could not be recorded."""
+    load_boundaries()
+    check_writable(boundaries_schema(), str(boundaries_path()))
+
+
+def save_boundaries(sessions: dict) -> None:
+    p = boundaries_path()
+    check_writable(boundaries_schema(p), str(p))
+    tmp = p.with_suffix(".json.tmp")
+    # the ledger names the accounts and walls sessions ran under — born 0600 like the roster
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"schema": SCHEMA, "sessions": sessions}, indent=2) + "\n")
+    os.replace(tmp, p)
+
+
+def record_boundary(session_id: str, boundary: dict) -> None:
+    """Write a launch's resolved harness/uid/wall under its session id. The record belongs
+    to the session, so rows may be rebound, adopted, renamed or merged without moving it."""
+    sid = str(session_id or "")
+    if not sid:
+        return
+    with _boundaries_lock():
+        sessions = dict(load_boundaries()["sessions"])
+        sessions[sid] = {"harness": str(boundary.get("harness") or ""),
+                         "uid": str(boundary.get("uid") or ""),
+                         "wall": str(boundary.get("wall") or "")}
+        save_boundaries(sessions)
+
+
+def file_pending(row: dict, sid: str, pane_id: str, kind: str) -> None:
+    """Take `pending_boundary` off a row, filing it under `sid` only when that is the session
+    the launch made: the row's first session id, in the same pane, of the launched kind."""
+    pending = row.pop("pending_boundary", None)
+    if (sid and isinstance(pending, dict) and not (row.get("session_id") or "")
+            and str(row.get("pane_id") or "") == str(pane_id or "")
+            and (not kind or kind == (pending.get("kind") or row.get("kind") or ""))):
+        record_boundary(sid, pending)
+
+
+def boundary_record(session_id: str) -> dict | None:
+    """The ledger record for this session id, else None. A session id is untrusted text —
+    the lookup is an exact string key in the state file, never a path or a command."""
+    sid = str(session_id or "")
+    if not sid:
+        return None
+    return load_boundaries()["sessions"].get(sid)
+
+
 def pins_path() -> Path:
     return state_dir() / "pins.json"
 
@@ -1433,7 +1553,7 @@ def clear_pref(root: str, hid: str) -> None:
 
 
 def rename_harness_refs(old: str, new: str) -> None:
-    """Point pins and roster rows at a renamed harness id. No-op when unchanged."""
+    """Point pins, roster rows and boundary records at a renamed harness id. No-op when unchanged."""
     if not old or not new or old == new:
         return
     data = load_pins()
@@ -1453,8 +1573,19 @@ def rename_harness_refs(old: str, new: str) -> None:
         if row.get("harness") == old:
             row["harness"] = new
             hit = True
+        pending = row.get("pending_boundary")
+        if isinstance(pending, dict) and pending.get("harness") == old:
+            pending["harness"] = new
+            hit = True
     if hit:
         save_roster(rows)
+    if any(x.get("harness") == old for x in load_boundaries()["sessions"].values()):
+        with _boundaries_lock():
+            sessions = load_boundaries()["sessions"]
+            for rec in sessions.values():
+                if rec.get("harness") == old:  # its account and wall are still compared on resume
+                    rec["harness"] = new
+            save_boundaries(sessions)
 
 
 def drop_harness_prefs(hid: str) -> None:
@@ -2093,8 +2224,11 @@ def build_registry(cat: dict, root: str, agents: list[dict], panes: list[dict], 
         cold_rows.append({**named, "status": "unknown" if pane_alive else "cold", "pane_alive": pane_alive})
     trace.event("names", ms=_ms(t_names), reads=n_names)
 
-    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane
-    seen_ids = {x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+    # sessions the harnesses recorded themselves; a roster row wins, it knows the pane.
+    # Rows skipped above (pane alive, already Active, harness not admitted) still claim
+    # their session id — history must not re-offer the same session under another harness.
+    seen_ids = ({x.get("session_id") for x in live_rows} | {x.get("session_id") for x in cold_rows}
+                | {x.get("session_id") for x in rows_here})
     for r in (history or []):
         if r.get("session_id") in seen_ids or (allowed and r.get("harness") not in allowed):
             continue
@@ -2151,6 +2285,7 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
         }
 
     def new_row(a: dict) -> dict:
+        acct = a.get("uid", reg.get("resolved_uid") or "")
         return {
             "name": "",
             "harness": a.get("harness") or "",
@@ -2160,7 +2295,8 @@ def registry_json(reg: dict, place: dict | None = None) -> dict:
             "state": "new",
             "installed": bool(a.get("installed")),
             "trust": (a.get("trust") or {}).get("verdict") or "unknown",
-            "uid": a.get("uid") or reg.get("resolved_uid") or "",
+            "uid": acct,
+            "would_refuse": bool(a.get("uid_refused")),
         }
 
     return {
@@ -2212,11 +2348,15 @@ def render_registry(reg: dict, git_top: str | None = None, wider: int | None = N
         for a in reg["absent"]:
             mark = verdict_mark(a["trust"])
             miss = "" if a["installed"] else " (not installed)"
+            cell = _runs_as_text(WOULD_REFUSE if a.get("uid_refused") else a.get("uid", ""),
+                                 bool(a.get("uid_from_place")))
+            who = f" {cell}" if cell else ""
             glyph = GLYPH.get(a["egress"], "?")
-            plain = f"{a['harness']} {glyph}{mark}{miss}"
+            plain = f"{a['harness']} {glyph}{mark}{miss}{who}"
             name = paint(a["harness"], FAINT if not a["installed"] or mark == "⊘" else SECONDARY)
             m = paint(mark, RED) if mark == "⊘" else verdict_cell(a["trust"])
-            bits.append((len(plain), f"{name} {paint(glyph, FAINT)}{m}{paint(miss, FAINT)}"))
+            bits.append((len(plain), f"{name} {paint(glyph, FAINT)}{m}{paint(miss, FAINT)}"
+                                     f"{paint(who, FAINT)}"))
         sep = paint(" · ", FAINT)
         width, row, lines = 2, [], []
         for w, b in bits:
@@ -2364,44 +2504,99 @@ def _paint_reach(plain: str) -> str:
     return paint(plain, FAINT)
 
 
+PLACE_ACCOUNT_NOTE = "account set by this place"
+
+
+WOULD_REFUSE = None  # the account cell's value when the launch would refuse the account
+
+
+def _account_refused(uid: str, prof: str, door: bool) -> bool:
+    """unix_confine would refuse this account here: the host does not know it, or it is
+    another user's with no wall named beside it."""
+    import pwd
+    try:
+        drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
+    except KeyError:
+        return True
+    return drop and not prof and not door
+
+
+def _runs_as(cat: dict, h: dict | None, root: str) -> tuple[str | None, bool]:
+    """(account, place_set) for a start row, off the same resolution as the sheet's `runs as`.
+    "" is the caller's own account; WOULD_REFUSE when the launch would refuse that account.
+    place_set: with no places the account would differ."""
+    t = _runs_as_target(cat, h, root)
+    uid = t["uid"]
+    if not t["ok"] or (uid and _account_refused(uid, t["prof"], t["door"])):
+        return WOULD_REFUSE, False
+    return uid, bool(uid) and _runs_as_target({**cat, "places": {}}, h, root)["uid"] != uid
+
+
+def _runs_as_text(uid: str | None, place_set: bool) -> str:
+    """'runs as <account>' for a start row, plus the place note when the place named it.
+    "" when the sitting runs as the caller's account."""
+    if uid is WOULD_REFUSE:
+        return "launch would be refused"
+    uid = CONTROL_WIDE.sub("", uid)
+    if not uid:
+        return ""
+    return f"runs as {uid}" + (f" · {PLACE_ACCOUNT_NOTE}" if place_set else "")
+
+
+def _cut_who(who: str, room: int) -> str:
+    """Shrink the account cell to `room`: the place note goes first, then the
+    account itself, down to nothing — it never pushes a drawn row wide."""
+    if not who or room <= 0:
+        return ""
+    if len(who) <= room:
+        return who
+    base = who.split(f" · {PLACE_ACCOUNT_NOTE}", 1)[0]
+    if len(base) <= room:
+        return base
+    return _cut_to(base, room) if room > len("  runs as ") else ""
+
+
 def _fit_unproven_row(title: str, pad_to: int, warn: str, mark: str, prefix: int,
-                      width: int | None) -> tuple[str, str]:
-    """(title, warn) so a drawn row keeps `unproven` inside `width`.
+                      width: int | None, who: str = "") -> tuple[str, str, str]:
+    """(title, warn, who) so a drawn row keeps `unproven` and the account cell inside `width`.
 
     Width None, or under 43, leaves the row alone. Alignment padding goes first,
-    then the title, down to `…`. The warn shrinks only after that, and only if
-    the word still sticks out.
+    then the account cell, then the title, down to `…`. The warn shrinks only
+    after that, and only if the word still sticks out.
     """
     shown = f"{title:<{pad_to}}" if pad_to else title
-    if width is None or width < 43 or "unproven" not in mark:
-        return shown, warn
+    if width is None or width < 43:
+        return shown, warn, who
 
-    def length(t: str, w: str) -> int:
-        return prefix + len(t) + len(w) + len(mark)
+    def length(t: str, w: str, a: str) -> int:
+        return prefix + len(t) + len(w) + len(mark) + len(a)
 
-    if length(shown, warn) <= width:
-        return shown, warn
-    if length(title, warn) <= width:
-        return title, warn
-    spare = width - prefix - len(mark) - len(warn)
+    if length(shown, warn, who) <= width:
+        return shown, warn, who
+    if length(title, warn, who) <= width:
+        return title, warn, who
+    who = _cut_who(who, width - prefix - len(title) - len(mark) - len(warn))
+    spare = width - prefix - len(mark) - len(warn) - len(who)
     fitted = _cut_to(title, max(1, spare)) if title else ""
-    if length(fitted, warn) <= width:
-        return fitted, warn
-    warn_room = width - prefix - len(mark) - len(fitted)
+    if length(fitted, warn, who) <= width:
+        return fitted, warn, who
+    warn_room = width - prefix - len(mark) - len(fitted) - len(who)
     if warn_room < 0 and fitted == "…":
         fitted = ""
-        warn_room = width - prefix - len(mark)
-    return fitted, _cut_to(warn, max(0, warn_room))
+        warn_room = width - prefix - len(mark) - len(who)
+    return fitted, _cut_to(warn, max(0, warn_room)), who
 
 
 def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | None = None,
                    ws_labels: dict[str, str] | None = None, expanded: set[str] | None = None,
-                   lines: int | None = None, width: int | None = None) -> list[dict]:
+                   lines: int | None = None, width: int | None = None,
+                   cat: dict | None = None, root: str = "") -> list[dict]:
     """Popup rows: active census, resume, start new. Only Resume and New Session are a menu.
 
     `width` is the picker width. None does not shorten. A New Session row whose
-    `unproven` would fall past that width loses title first (then the trust warn).
-    Width under 43 is left as drawn.
+    `unproven` would fall past that width loses its account cell first, then the
+    title (then the trust warn). Width under 43 is left as drawn. `cat` and
+    `root` resolve the account each New Session row would run as.
     """
     expanded = expanded or set()
     ws_labels = ws_labels or {}
@@ -2441,13 +2636,18 @@ def picker_choices(reg: dict, roster: list[dict] | None = None, here_ws: str | N
         mark_plain = "" if accepted(a, accepts=accepts) else "  unproven"
         g = glyph_for(a.get("kind") or hid)
         id_cell = f"{hid:<22}"
-        title, warn_plain = _fit_unproven_row(
+        who = ""
+        if cat is not None:
+            cell = _runs_as_text(*_runs_as(cat, harness_by_id(cat, hid), root))
+            who = f"  {cell}" if cell else ""
+        title, warn_plain, who = _fit_unproven_row(
             a.get("title") or "", title_w if over else 0, warn_plain, mark_plain,
-            _start_prefix(id_cell, g), width)
+            _start_prefix(id_cell, g), width, who)
         warn = _paint_reach(warn_plain)
         mark = f"  {paint('unproven', FAINT)}" if mark_plain else ""
         start.append({"action": "raise", "target": a, "key": f"raise:{hid}",
-                      "line": f"{paint(id_cell, INK, bold=True)} {g}  {paint(title, MUTED)}{warn}{mark}"})
+                      "line": f"{paint(id_cell, INK, bold=True)} {g}  {paint(title, MUTED)}{warn}{mark}"
+                              f"{paint(who, FAINT)}"})
     out = []
     for section, rows in (("running", live), ("resume", resume), ("start", start)):
         folded = (_with_more(rows, section, expanded, start_limit) if section == "start"
@@ -2548,6 +2748,20 @@ def _wrapper_catalog_argv(cat: dict, h: dict, model: str, lane: str, allow: str,
     if deny and h.get("tools_deny_flag") and deny == (h.get("tools_deny") or ""):
         argv += [h["tools_deny_flag"], deny]
     return argv
+
+
+def refuse_lost_deny(h: dict, deny: str) -> None:
+    """A deny list that would not reach the agent stops the launch: a limit someone asked for
+    holds or refuses. A wrapper is handed only the list its own row sets."""
+    if not deny:
+        return
+    if not h.get("tools_deny_flag"):
+        why = "it has no tools_deny_flag in the catalog"
+    elif is_wrapper(h) and deny != (h.get("tools_deny") or ""):
+        why = "a wrapper gets only the tools_deny its own row sets"
+    else:
+        return
+    raise SystemExit(f"cowbell: refused — {h.get('id') or h.get('kind')} cannot deny {deny!r}: {why}")
 
 
 def effort_argv(h: dict, effort: str) -> list[str]:
@@ -2768,6 +2982,7 @@ def here_command(cat: dict, h: dict, name: str, model="", lane="", allow="", den
                  dirs: list[str] | None = None) -> tuple[list[str], str]:
     """Full command line for this terminal, and the session id cowbell can record for a later resume."""
     import uuid
+    refuse_lost_deny(h, deny)
     argv = build_argv(cat, h, model, lane, allow, deny, seat, resume_id, sitting=name, extra=extra, effort=effort,
                       dirs=dirs)
     session = resume_id
@@ -2907,18 +3122,17 @@ def _door_problem(h: dict, target_uid: int | None = None) -> str:
         d = os.path.dirname(d)
 
 
-def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) -> list[str]:
-    """Drop to the harness, place or default unix_user through agent-run, inside its wall.
+def confine_target(cat: dict, root: str, h: dict | None = None) -> dict:
+    """The account and wall a launch through unix_confine resolves to, checked as far as the
+    catalog alone can be.
 
-    The level that names the uid names the wall: a harness unix_user needs that harness's own
-    nono_profile or wall = "door"; a place's, the place's nono_profile; [defaults]', its own. A
-    harness wall without a harness unix_user is refused. Fails closed: a drop to another account
-    with no wall refuses, door and nono_profile anywhere in the chain refuse, a nono_profile must
-    be an absolute root-owned file nobody else can write, and a drop needs agent-run (no sudo -u
-    fallback: that would skip agent-run-helper's checks). `--allow-cwd` is passed only when no uid
-    is dropped, the harness starts in its own cwd, or the launch is inside a place whose own
-    unix_user is the dropping account."""
-    import pwd
+    The level that names the uid names the wall: the harness's `unix_user`/`nono_profile`/
+    `wall = "door"`, else the place's, else [defaults]'. Returns the resolved `uid` (the account
+    name, "" for no drop), `prof`, `door`, `port`, and `wall` — the wall the sitting actually
+    launches behind ("door:<command path>", the profile path, or ""; nothing confines a launch
+    that names no account, so a profile left with no unix_user does not count). The host checks —
+    the account exists, the wall file and the door are trustworthy, nono and agent-run are on
+    PATH — stay in unix_confine, so a resume can compare this resolution without touching them."""
     root = launch_root(cat, root, h)
     pl = place_for(cat, root)
     hh, pp = h or {}, pl or {}
@@ -2959,6 +3173,58 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
             f"cowbell: refused — no unix_user for {tilde(root)}; "
             "set [places.*] unix_user or use agent-run <uid> -- …"
         )
+    command = val(hh, "command")
+    # the wall records the door's identity — a swap of one door command for another
+    # is a changed wall, not the same one
+    wall = (f"door:{os.path.realpath(command)}" if command else "door") if door else prof
+    return {"root": root, "who": who, "uid": uid, "prof": prof, "door": door, "port": port,
+            "wall": wall if uid else "",
+            "own_folder": bool(h_uid and val(hh, "cwd")), "own_place": val(pp, "unix_user") == uid}
+
+
+def _recorded_boundary(cat: dict | None, root: str, h: dict | None) -> dict:
+    """The `uid`/`wall` a launch records in the boundary ledger for the session it starts:
+    what confine_target resolves for this launch. {} when there is no catalog to resolve
+    against, or when the resolution itself refuses — the session then resumes unchecked,
+    like one launched before this record existed."""
+    if cat is None:
+        return {}
+    try:
+        t = confine_target(cat, root, h)
+    except SystemExit:
+        return {}
+    return {"uid": t["uid"], "wall": t["wall"]}
+
+
+def _boundary_phrase(uid: str, wall: str) -> str:
+    """uid/wall (recorded or freshly resolved) as refusal text: 'lab' behind '/p.json', 'lab'
+    behind the door '/door', 'lab' with no wall, the invoking account with no wall. A value out
+    of the ledger is untrusted text — it is compared and, through the control-character
+    cleaning here, printed; it is never used to pick an account or to build a command."""
+    who = f"{CONTROL_WIDE.sub('', uid)!r}" if uid else "the invoking account"
+    if wall.startswith("door:"):
+        return f"{who} behind the door {CONTROL_WIDE.sub('', wall[5:])!r}"
+    if wall == "door":  # a door on a harness that names no command
+        return f"{who} behind a door"
+    if wall:
+        return f"{who} behind {CONTROL_WIDE.sub('', wall)!r}"
+    return f"{who} with no wall"
+
+
+def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) -> list[str]:
+    """Drop to the harness, place or default unix_user through agent-run, inside its wall.
+
+    The level that names the uid names the wall: a harness unix_user needs that harness's own
+    nono_profile or wall = "door"; a place's, the place's nono_profile; [defaults]', its own. A
+    harness wall without a harness unix_user is refused. Fails closed: a drop to another account
+    with no wall refuses, door and nono_profile anywhere in the chain refuse, a nono_profile must
+    be an absolute root-owned file nobody else can write, and a drop needs agent-run (no sudo -u
+    fallback: that would skip agent-run-helper's checks). `--allow-cwd` is passed only when no uid
+    is dropped, the harness starts in its own cwd, or the launch is inside a place whose own
+    unix_user is the dropping account."""
+    import pwd
+    t = confine_target(cat, root, h)
+    uid, prof, door, port = t["uid"], t["prof"], t["door"], t["port"]
     if not uid:
         return cmd
     try:
@@ -2967,12 +3233,12 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
         raise SystemExit(f"cowbell: unix_user {uid!r} is not on this host")
     drop = os.geteuid() != pw.pw_uid
     if door:
-        why = _door_problem(hh, pw.pw_uid)
+        why = _door_problem(h or {}, pw.pw_uid)
         if why:
-            raise SystemExit(f"cowbell: refused — {who}: {why}")
+            raise SystemExit(f"cowbell: refused — {t['who']}: {why}")
     elif drop and not prof:
         raise SystemExit(
-            f"cowbell: refused — {who} runs as {uid!r} with no wall; set nono_profile beside that "
+            f"cowbell: refused — {t['who']} runs as {uid!r} with no wall; set nono_profile beside that "
             'unix_user, or wall = "door" on a harness whose command raises its own'
         )
     inner = list(cmd)
@@ -2983,9 +3249,7 @@ def unix_confine(cat: dict, root: str, cmd: list[str], h: dict | None = None) ->
         nono = shutil.which("nono")
         if not nono:
             raise SystemExit("cowbell: nono is not on PATH (needed for this place)")
-        own_folder = bool(h_uid and val(hh, "cwd"))
-        own_place = val(pp, "unix_user") == uid
-        flags = ["--allow-cwd"] if (not drop or own_folder or own_place) else []
+        flags = ["--allow-cwd"] if (not drop or t["own_folder"] or t["own_place"]) else []
         if port is not None:  # the loopback port the account's firewall passes to nono's proxy
             flags += ["--proxy-port", str(port)]
         inner = [nono, "run", "--silent", "--profile", prof, *flags, "--"] + inner
@@ -3030,7 +3294,7 @@ def _apply_name_source(row: dict, old: dict | None, name_source: str) -> None:
 def _record_here(h: dict, name: str, root: str, model: str, lane: str, allow: str, deny: str,
                  seat: Path | None, session: str, cmd: list[str], pane_id: str | None,
                  name_source: str = "", extra: list[str] | None = None, effort: str = "",
-                 dirs: list[str] | None = None) -> None:
+                 dirs: list[str] | None = None, cat: dict | None = None) -> None:
     rows, old = _sitting_kept(load_roster(), name, session)
     row = {"name": name, "cwd": root, "harness": h["id"], "kind": h["kind"], "model": model, "lane": lane,
            "allow": allow, "deny": deny, "seat": str(seat) if seat else "", "session_id": session,
@@ -3044,6 +3308,10 @@ def _record_here(h: dict, name: str, root: str, model: str, lane: str, allow: st
         row["extra"] = list(extra)
     _apply_name_source(row, old, name_source)
     rows.append(row)
+    bound = _recorded_boundary(cat, root, h)
+    if bound:  # before the roster and before exec: a ledger that cannot be written stops the launch
+        check_boundaries()
+        record_boundary(session, {"harness": h["id"], **bound})
     save_roster(rows)
 
 
@@ -3062,7 +3330,8 @@ def exec_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", la
                                 dirs=dirs)
     cmd = unix_confine(cat, root, cmd, h=h)
     exe = _here_exe(h, cmd)
-    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, None, name_source, extra, effort, dirs)
+    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, None, name_source, extra, effort,
+                 dirs, cat=cat)
     trace.event("exec", harness=h.get("id", ""), cmd=shell_join(redact_launch(cmd, extra)))
     sys.stdout.write("\x1b[H\x1b[2J" if sys.stdout.isatty() else "")
     print(f"  {paint(name, INK, bold=True)}  {paint(shell_join(cmd), MUTED)}  {paint(tilde(root), FAINT)}")
@@ -3082,6 +3351,7 @@ def spawn_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", l
     cmd, session = here_command(cat, h, name, model, lane, allow, deny, seat, resume_id, extra, effort=effort,
                                 dirs=dirs)
     cmd = unix_confine(cat, root, cmd, h=h)
+    check_boundaries()
     exe = _here_exe(h, cmd)
     expected = _expected_cwd(h, root)
 
@@ -3100,18 +3370,20 @@ def spawn_here(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", l
     except subprocess.SubprocessError as e:
         raise SystemExit(f"cowbell: refused — the launch folder moved under it ({e})")
     pane_id = f"pid:{proc.pid}"
-    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, pane_id, name_source, extra, effort, dirs)
+    _record_here(h, name, root, model, lane, allow, deny, seat, session, cmd, pane_id, name_source, extra, effort,
+                 dirs, cat=cat)
     trace.event("spawn", harness=h.get("id", ""), pid=proc.pid, cmd=shell_join(redact_launch(cmd, extra)))
     return {"pane_id": pane_id, "pid": proc.pid}
 
 
-def launch(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", *args, **kw):
+def launch(cat: dict, h: dict, name: str, root: str, ctx: "Ctx", model="", lane="", allow="", deny="", *args, **kw):
     """Start or resume through the host chosen once: a new herdr tab, or this terminal.
     The row's `requires` run first, here, so a model server is up before the agent asks it; then a
-    stale `check` runs, so an unproven row never opens."""
+    stale `check` runs, so an unproven row never opens. A deny list that would be lost refuses before either."""
+    refuse_lost_deny(h, deny)
     run_requires(h)
     ensure_accepted(h)
-    return ctx.launch.start(cat, h, name, root, ctx, *args, **kw)
+    return ctx.launch.start(cat, h, name, root, ctx, model, lane, allow, deny, *args, **kw)
 
 
 # --- hosts ---------------------------------------------------------------------
@@ -3518,11 +3790,13 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     trace.event("raise", phase="begin", harness=h.get("id", ""), agent=h.get("kind", ""),
                 name=name, resume=1 if resume_id else 0)
     root = launch_root(cat, root, h)
+    refuse_lost_deny(h, deny)
     argv = build_argv(cat, h, model, lane, allow, deny, seat, resume_id, sitting=name, extra=extra, effort=effort,
                       dirs=dirs)
     place = place_for(cat, root)
     base = ([h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv])
     confined = unix_confine(cat, root, base, h=h)
+    check_boundaries()
     # --pen is a new machine-list line (the place's workspace_label).
     # Otherwise create a tab in the project workspace that already exists (proj:<dir>).
     # reuse_pane resumes into a pane that is still present — never a new tab.
@@ -3571,6 +3845,7 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
                 pass
         raise
     session = launched_session or resume_id
+    bound = _recorded_boundary(cat, root, h)
     rows, old = _sitting_kept(load_roster(), name, session)
     row = {
         "name": name, "cwd": root, "harness": h["id"], "kind": h["kind"], "model": model, "lane": lane,
@@ -3578,6 +3853,10 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
         "session_id": session, "pane_id": pid, "tab_id": pane.get("tab_id"),
         "workspace_id": pane.get("workspace_id"), "created": (old or {}).get("created") or now(), "argv": argv,
     }
+    if bound and not session:
+        # a pane-run launch learns the session id only when herdr detects the agent:
+        # the boundary waits on the row until bind_sitting files it under that id
+        row["pending_boundary"] = {"harness": h["id"], "kind": h["kind"], **bound}
     if effort:
         row["effort"] = effort
     if dirs:
@@ -3587,6 +3866,8 @@ def raise_harness(cat: dict, h: dict, name: str, root: str, ctx: Ctx, model="", 
     _apply_name_source(row, old, name_source)
     rows.append(row)
     save_roster(rows)
+    if bound and session:
+        record_boundary(session, {"harness": h["id"], **bound})
     report_identity(pid, row["name"], h["kind"], model)   # one publish per raise
     # Tab stays the label create_tab was given. The pane border caches the
     # harness just launched; `cowbell reconcile` rewrites it from the agent Herdr detects.
@@ -4081,9 +4362,14 @@ def cmd_registry(ctx: Ctx, cat: dict, root: str | None = None, as_json: bool = F
     agents, panes = ctx.live.agents(), ctx.live.panes()
     reg = build_registry(cat, root, agents, panes, rows, subject=trust_subject(root),
                          tab_label=tab_labels(ctx.live.snapshot()), history=launch_history(cat, root))
-    reg["resolved_uid"] = uid  # the uid a `new` row would launch as ("" = no drop)
-    for a in reg.get("absent") or []:
-        a["uid"] = uid
+    reg["resolved_uid"] = uid  # the folder-level uid: what a `new` row without its own account launches as ("" = no drop)
+    for a in reg.get("startable") or []:
+        acct, place_set = _runs_as(cat, harness_by_id(cat, a["harness"]), root)
+        a["uid_refused"] = acct is WOULD_REFUSE
+        # the configured account stays named: scripts read `uid` as text
+        named = _runs_as_target(cat, harness_by_id(cat, a["harness"]), root)["uid"] if acct is WOULD_REFUSE else acct
+        a["uid"] = CONTROL_WIDE.sub("", named)
+        a["uid_from_place"] = place_set
     if place:
         reg["place_note"] = place["name"] + (" · from ~" if remapped and root == place["cwd"] else "")
     if as_json:
@@ -4112,6 +4398,7 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
     root, place, _ = resolve_root(cat, root or ctx.cwd)
     scoped = scoped_catalog(cat, place)
     r = target
+    rows = None
     if r is None:
         rows = load_roster()
         hits = [x for x in rows if x.get("name") == name and at_or_beneath(x.get("cwd", ""), root)]
@@ -4141,6 +4428,15 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
                 raise SystemExit(f"cowbell: ambiguous session {name!r} matches: {matches}")
         else:
             raise SystemExit(f"cowbell: no session {name!r} on roster or in history")
+    # A session id the roster knows resolves from the roster row — it knows the pane and
+    # the sitting name a bare history hit for the same session does not carry.
+    sid = str(r.get("session_id") or "")
+    if sid:
+        if rows is None:
+            rows = load_roster()
+        bound = [x for x in rows if str(x.get("session_id") or "") == sid]
+        if bound and not any(x is r for x in bound):
+            r = bound[0]
     live = ctx.live.agent(r["name"])
     if live and live.get("pane_id"):
         print(ctx.live.focus({**live, "name": r["name"]}))
@@ -4149,12 +4445,26 @@ def cmd_enter(ctx: Ctx, cat: dict, name: str, root: str | None = None, target: d
         if r.get("pane_id") and a.get("pane_id") == r.get("pane_id"):
             print(ctx.live.focus({**a, "name": r["name"]}))
             return True
-    hid = r.get("harness") or r.get("kind") or ""
-    h = harness_by_id(scoped, hid) or next((x for x in scoped.get("harness", []) if x.get("kind") == r.get("kind")), None)
+    rname = CONTROL_WIDE.sub("", str(r.get("name") or name))
+    rec = boundary_record(sid)
+    # A ledger record binds the session to the harness id it launched under: whatever
+    # the row or history entry says, only that id may resume it — gone or not admitted
+    # refuses, there is no fallback by kind.
+    hid = str(rec.get("harness") or "") if rec is not None else str(r.get("harness") or r.get("kind") or "")
+    h = harness_by_id(scoped, hid) if rec is not None else _resume_harness(scoped, r)
     if not h:
         where = f"place {place['name']}" if place else "this catalog"
-        raise SystemExit(f"cowbell: {r['name']} uses harness {hid!r} which may not resume in {where}")
+        raise SystemExit(f"cowbell: {rname} uses harness {hid!r} which may not resume in {where}")
     cat = scoped
+    if rec is not None:  # a session with no record resumes as it always has
+        t = confine_target(cat, r.get("cwd") or root or ctx.cwd, h)
+        rec_uid, rec_wall = str(rec.get("uid") or ""), str(rec.get("wall") or "")
+        if (rec_uid, rec_wall) != (t["uid"], t["wall"]):
+            raise SystemExit(
+                f"cowbell: refused — {rname} ran as {_boundary_phrase(rec_uid, rec_wall)}; "
+                f"resuming it now resolves to {_boundary_phrase(t['uid'], t['wall'])}. "
+                "Restore the catalog entry or folder it ran under, or start a new session."
+            )
     seat = Path(r["seat"]) if r.get("seat") and Path(r["seat"]).is_file() else None
     r = {**r, "model": row_launch_model(h, r)}
     if shape is not None:
@@ -4307,17 +4617,29 @@ def cmd_adopt(ctx: Ctx, cat: dict, name: str | None = None, pane_id: str | None 
     base = slug(roster_as or sitting or (title if not noisy else kind))
     rows = load_roster()
     nm = unique_name(base, {r["name"] for r in rows if r.get("pane_id") != a.get("pane_id")})
+    sid = (a.get("agent_session") or {}).get("value") or ""
+    # Adopting computes no boundary. A row cowbell launched in this pane may still hold the
+    # one it was waiting to file; the ledger is keyed by session id, so a record still applies.
+    waiting = None
+    for r in rows:
+        if r.get("pane_id") == a.get("pane_id") and isinstance(r.get("pending_boundary"), dict):
+            if sid:
+                file_pending(r, str(sid), a.get("pane_id") or "", kind)
+            elif (r["pending_boundary"].get("kind") or r.get("kind")) == kind:
+                waiting = r["pending_boundary"]  # no id yet: the adopted row waits in its place
     rows = [r for r in rows if r.get("pane_id") != a.get("pane_id")]
     h = harness_by_id(cat, kind)
     cwd = a.get("cwd") or ctx.cwd
     place = place_for(cat, cwd)
     row = {
         "name": nm, "cwd": cwd, "harness": h["id"] if h else kind, "kind": kind,
-        "model": "", "lane": "", "session_id": (a.get("agent_session") or {}).get("value") or "",
+        "model": "", "lane": "", "session_id": sid,
         "pane_id": a.get("pane_id"), "tab_id": a.get("tab_id"), "workspace_id": a.get("workspace_id"),
         "label": title or nm, "created": now(), "source": "adopt",
         "place": (place or {}).get("name") or "",
     }
+    if waiting:
+        row["harness"], row["pending_boundary"] = waiting.get("harness") or row["harness"], waiting
     if roster_as:
         row["name_source"] = "pinned"  # an explicit name; a guessed one stays replaceable
     rows.append(row)
@@ -4341,7 +4663,8 @@ def pin_session_name(current: str, new: str, target: dict | None = None) -> str:
     """Pin `new` on the roster row `current` names, or whose session id is `current`.
 
     Works with herdr down: the badge publish is best-effort. A history row that
-    was never on the roster is added so the pin survives the next refresh.
+    was never on the roster is added so the pin survives the next refresh; it
+    gets no boundary record — only a launch cowbell made writes the ledger.
     """
     rows = load_roster()
     nm = accepted_pin(new)
@@ -4427,7 +4750,7 @@ def gate(cat_h: dict, root: str, interactive: bool, assume_yes: bool) -> dict:
 def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="", name="", no_seat=False,
             assume_yes=False, root: str | None = None, extra: list[str] | None = None, focus: bool = True,
             place: str = "", spawn=None, pen: bool = False, split: bool = False, effort: str = "",
-            dirs: list[str] | None = None) -> None:
+            dirs: list[str] | None = None, dry_run: bool = False) -> None:
     if place:
         pl = places(cat).get(place)
         if not pl:
@@ -4446,8 +4769,9 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     h = harness_by_id(cat, hid)
     if not h:
         raise SystemExit(f"cowbell: unknown harness {hid!r} (see: cowbell catalog)")
-    if unavailable_reason(h):
-        raise SystemExit(f"cowbell: {unavailable_reason(h)}")
+    unavailable = unavailable_reason(h)
+    if unavailable and not dry_run:
+        raise SystemExit(f"cowbell: {unavailable}")
     lane = lane or harness_lane(h, cat)
     allow = allow or harness_tools(h)[0]
     deny = deny or harness_tools(h)[1]
@@ -4461,8 +4785,34 @@ def cmd_new(ctx: Ctx, cat: dict, hid: str, model="", lane="", allow="", deny="",
     if dirs and not h.get("add_dir_flag"):
         raise SystemExit(f"cowbell: {hid} has no add_dir_flag in the catalog; --add-dir has nowhere to go")
     seat = None if (no_seat or not prompt_flag(h)) else seat_file(root)
-    gate(h, root, interactive=False, assume_yes=assume_yes)
     base = slug(name or h["id"])
+    if dry_run:
+        # Preview only: the sheet and its command; nothing starts. The name is
+        # the one the launch would take, and the roster reads a real launch
+        # makes happen first — all read-only — so a roster it could not record
+        # under, or a folder it cannot start in, is refused before the sheet.
+        # What the launch would refuse later is still refused after the sheet
+        # prints, with the reason on the way out.
+        nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
+        check_writable(roster_schema(), str(roster_path()))
+        check_boundaries()
+        if not os.path.isdir(root):
+            raise SystemExit(f"cowbell: {tilde(root)} is not a directory")
+        spec = LaunchSpec(harness=h["id"], name=nm, model=model, effort=effort, lane=lane,
+                          allow=allow, deny=deny, seat=str(seat) if seat else "",
+                          extra=list(extra or []), dirs=list(dirs))
+        cols = min(shutil.get_terminal_size((80, 24))[0], 80)
+        body, _rows, _keys, cmd_lines = sheet_body(cat, h, spec, root, ctx.mode, cols)
+        print("\n".join([""] + body + [""] + cmd_lines))
+        skipped = [k for k in ("requires", "check") if h.get(k)]
+        if skipped:
+            print(f"not run in a dry run: {', '.join(skipped)}")
+        if unavailable:
+            raise SystemExit(f"cowbell: {unavailable}")
+        gate(h, root, interactive=False, assume_yes=assume_yes)
+        command_words(cat, h, spec, root, ctx.mode)  # the refusal the command area shows
+        return
+    gate(h, root, interactive=False, assume_yes=assume_yes)
     nm = unique_name(base, live_names(ctx.live.snapshot()) | {r["name"] for r in load_roster()})
     pane = launch(cat, h, nm, root, ctx, model, lane, allow, deny, seat, extra=extra, focus=focus, spawn=spawn,
                   pen=pen, split=split, name_source="pinned" if name else "", effort=effort, dirs=dirs or None)
@@ -4598,6 +4948,28 @@ def cmd_catalog_check(cat: dict) -> int:
         rq = h.get("requires")
         if rq is not None and not (isinstance(rq, list) and all(is_argv(a) for a in rq)):
             problems.append(f"harness {hid}: requires must be a list of argvs (lists of strings)")
+        if h.get("tools_deny") and not h.get("tools_deny_flag"):
+            warns.append(f"harness {hid}: tools_deny has no tools_deny_flag, so every launch is refused")
+        enf = h.get("enforce")
+        if enf is not None:
+            if not isinstance(enf, dict):
+                warns.append(f"harness {hid}: enforce must be a table of row names to classes")
+            else:
+                probe = LaunchSpec(harness=hid, lane=harness_lane(h, cat),
+                                   allow=h.get("tools_allow") or "x", deny=h.get("tools_deny") or "x",
+                                   dirs=["."])
+                for ek, ev in enf.items():
+                    if ek not in LIMIT_ROWS:
+                        warns.append(f"harness {hid}: enforce.{ek} is not a limit row")
+                    elif not isinstance(ev, str) or ev not in ENFORCE_CLASSES:
+                        warns.append(f"harness {hid}: enforce.{ek} {ev!r} is not a class "
+                                     "(os, agent or requested)")
+                    else:
+                        natural = (_catalog_runs_as_natural(cat, h) if ek == "runs_as"
+                                   else _natural_class(cat, h, ek, probe, ""))
+                        if _CLASS_RANK[ev] > _CLASS_RANK[natural]:
+                            warns.append(f"harness {hid}: enforce.{ek} {ev!r} raises "
+                                         f"{natural or 'no limit'} — overrides may only lower")
         if not installed(h):
             unchecked.append(hid)
             continue
@@ -5263,18 +5635,19 @@ def menu(body: list[str], rows: list[int], hints, selected: int = 0,
 
 # --- ui --------------------------------------------------------------------------
 
-def ask(prompt: str, default: str = "") -> str:
-    """One line of text. On a terminal esc cancels (KeyboardInterrupt), like ctrl-c."""
+def ask(prompt: str, default: str = "", blank: bool = False) -> str:
+    """One line of text. On a terminal esc cancels (KeyboardInterrupt), like ctrl-c.
+    An empty answer keeps the default, or with `blank` clears it."""
     if tui_ok():
-        return line_input(prompt, default)
+        return line_input(prompt, default, blank)
     try:
         v = input(prompt).strip()
     except EOFError:
         return default
-    return v or default
+    return v if blank else v or default
 
 
-def line_input(prompt: str, default: str = "") -> str:
+def line_input(prompt: str, default: str = "", blank: bool = False) -> str:
     import select, termios, tty
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
@@ -5293,7 +5666,7 @@ def line_input(prompt: str, default: str = "") -> str:
                 if ev == ("key", "esc"):
                     raise KeyboardInterrupt
                 if ev == ("key", "enter"):
-                    return buf.strip() or default
+                    return buf.strip() if blank else buf.strip() or default
                 if ev == ("key", "backspace"):
                     buf = buf[:-1]
                 elif ev[0] == "char" and ev[1] == "\x15":  # ctrl-u
@@ -5346,6 +5719,139 @@ def harness_lane(h: dict, cat: dict) -> str:
     if is_wrapper(h):
         return ""
     return cat.get("defaults", {}).get("lane", "yellow") or ""
+
+
+def _codex_sandbox_effect(mode: str) -> str:
+    """`danger-full-access` removes the sandbox; a mode that still walls the agent is
+    "sandboxed"; an empty or unrecognized mode is "" — never imply a sandbox that
+    may not be there."""
+    m = mode.strip()
+    if m == "danger-full-access":
+        return "nosandbox"
+    if m in ("read-only", "workspace-write"):
+        return "sandboxed"
+    return ""
+
+
+def _codex_option(w: str) -> tuple[str, str | None]:
+    """One argv word → (option, attached value): the `--name=value`, `-x=value` and
+    glued `-xvalue` spellings codex's clap flags accept, or (word, None) when
+    nothing is attached."""
+    if w.startswith("--"):
+        opt, sep, val = w.partition("=")
+        return opt, val if sep else None
+    if w.startswith("-") and len(w) > 2:
+        val = w[2:]
+        return w[:2], val[1:] if val.startswith("=") else val
+    return w, None
+
+
+def _codex_session_override(pair: str) -> tuple[str, str] | None:
+    """A `-c`/`--config` `key=value` session override → (key, value) for the two
+    selectors the profile caveat reads, `sandbox_mode` and `default_permissions`,
+    or None for any other key. Codex splits on the first `=` and trims the key but
+    never unquotes it — `"sandbox_mode"=read-only` sets nothing — while the value
+    parses as TOML, falling back to a quote-stripped literal (codex-rs
+    utils/cli/config_override.rs)."""
+    key, sep, val = pair.partition("=")
+    key = key.strip()
+    if not sep or key not in ("sandbox_mode", "default_permissions"):
+        return None
+    return key, val.strip().strip("\"'")
+
+
+def _codex_sandbox_state(argv: list[str]) -> str:
+    """What codex's sandbox will be for this agent-side argv, in codex's own precedence:
+    "none" (no sandbox), "sandboxed" (a read-only or workspace-write mode governs),
+    "profile" (a -c default_permissions governs), or "" when argv does not say or names
+    a mode this does not know. The caveat and the sheet's class both read this; the class
+    also drops to no limit on any bypass word, whatever codex's precedence would do."""
+    bypass = False               # --yolo / the bypass flag: danger-full-access on presence
+    auto = False                 # --approve-for-me appends sandbox_mode="workspace-write" last
+    flag: str | None = None      # the last --sandbox/-s effect; "" = the mode never read
+    cfg: str | None = None       # the last -c/--config sandbox_mode effect
+    profile: str | None = None   # the last -c/--config default_permissions value
+    args = [str(a) for a in argv or []]
+    i = 0
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if w == "--":
+            break
+        opt, val = _codex_option(w)
+        if opt in ("--sandbox", "-s", "-c", "--config") and val is None \
+                and i < len(args) and not args[i].startswith("-"):
+            val = args[i]
+            i += 1
+        if opt in ("--dangerously-bypass-approvals-and-sandbox", "--yolo"):
+            bypass = True
+        elif opt in ("--approve-for-me", "--not-so-yolo"):
+            auto = True
+        elif opt in ("--sandbox", "-s"):
+            flag = _codex_sandbox_effect(val or "")
+        elif opt in ("-c", "--config") and val is not None:
+            got = _codex_session_override(val)
+            if got is not None:
+                if got[0] == "sandbox_mode":
+                    cfg = _codex_sandbox_effect(got[1])
+                else:
+                    profile = got[1]
+    if auto:  # appended after the user's -c strings: decides that layer's sandbox_mode
+        cfg = "sandboxed"
+    if bypass or flag == "nosandbox":
+        return "none"
+    if flag is not None:  # a flag sets sandbox_mode_override: -c cannot reach it
+        return flag
+    if profile is not None:  # session-flags default_permissions outranks any sandbox_mode
+        return "none" if profile == ":danger-full-access" else "profile"
+    return "none" if cfg == "nosandbox" else cfg or ""
+
+
+def lane_caveat(h: dict, argv: list[str]) -> str:
+    """A one-line caveat implied by the agent-side argv, "" when there is nothing to say.
+
+    Codex permission profiles (`default_permissions`) do not compose with the older
+    sandbox settings; `resolve_permission_config` (codex-rs
+    config/src/permission_config.rs) picks one by precedence, which for argv reads:
+    a `--sandbox`/`-s` flag, `--yolo` or the bypass flag sets `sandbox_mode_override`
+    and wins outright; else a `default_permissions` among the `-c`/`--config`
+    session flags wins over any `sandbox_mode`, so the profile governs — say
+    nothing, except the built-in `:danger-full-access`, which removes the sandbox;
+    else a session `sandbox_mode` decides. `--approve-for-me` (`--not-so-yolo`)
+    appends `sandbox_mode="workspace-write"` to those session flags after the
+    user's own `-c` strings (codex-rs utils/cli
+    `take_auto_review_config_overrides`), so it reads as a session `sandbox_mode`
+    that `-c sandbox_mode` cannot outrank — `-c default_permissions` still can.
+    A managed `allowed_permission_profiles` requirement is the one documented
+    exception: it keeps profiles in force where this says they are ignored.
+
+    Decided from the argv cowbell is about to pass, so a wrapper's own baked-in
+    flags stay invisible; words after `--` are positional, not options. An empty
+    caveat is not evidence of a sandbox: config.toml and a `--profile` selection
+    are never read, and an unreadable or unknown mode says nothing rather than
+    imply a sandbox that may not be there.
+    """
+    if h.get("kind") != "codex":
+        return ""
+    return {"none": "codex runs with no sandbox",
+            "sandboxed": "codex permission profiles are ignored"}.get(_codex_sandbox_state(argv), "")
+
+
+def codex_notes(h: dict, argv: list[str], dirs: bool, walled: bool) -> list[str]:
+    """What else a codex launch does that its rows would hide. An approved command, and one
+    an allow rule in a *.rules file matches (the user's or a trusted project's; no prompt),
+    run outside the sandbox (codex-rs core/src/exec_policy.rs, `bypass_sandbox`). Codex drops --add-dir in
+    read-only ("Ignoring --add-dir", codex-rs tui/src/additional_dirs.rs), and its own
+    sandbox may not start inside a nono wall."""
+    if h.get("kind") != "codex" or _codex_sandbox_state(argv) != "sandboxed":
+        return []
+    out = ["approvals or codex rules can lift the sandbox"]
+    # the same launch with every read-only spelled as no sandbox: if that flips, read-only governs
+    if dirs and _codex_sandbox_state([str(a).replace("read-only", "danger-full-access") for a in argv]) == "none":
+        out.append("codex ignores extra folders in read-only")
+    if walled:
+        out.append("codex's own sandbox may fail inside this wall")
+    return out
 
 
 def harness_tools(h: dict) -> tuple[str, str]:
@@ -5577,7 +6083,7 @@ def harness_edit_rows(cat: dict, h: dict) -> list[tuple[str, str]]:
         ("models", _edit_row("models", ", ".join(models))),
         ("default", _edit_row("default model", models[0] if models else "")),
         ("permissions", _edit_row("permissions", lane, val_color=lane_c)),
-        ("allow", _edit_row("tools allow", h.get("tools_allow") or "")),
+        ("allow", _edit_row("pre-approved" if preapproves(h) else "tools allow", h.get("tools_allow") or "")),
         ("deny", _edit_row("tools deny", h.get("tools_deny") or "")),
         ("provider", _edit_row("provider", h.get("provider") or "")),
         ("cycle", _edit_row("model cycle", " ".join(h.get("cycle_flag") or []))),
@@ -5617,6 +6123,7 @@ def _rename_harness(old: str) -> str | None:
     new = slug(raw)
     if new == old:
         return None
+    check_boundaries()  # before the catalog changes: a ledger that cannot follow stops the rename
     harness_set_field(old, "id", new)
     rename_harness_refs(old, new)
     _rename_place_ids(old, new)
@@ -5695,7 +6202,7 @@ def _edit_harness_field(cat: dict, h: dict, key: str) -> bool:
         return True
     if key == "allow":
         cur = h.get("tools_allow") or ""
-        val = _preset_choice("tools allow", list(_KIND_ALLOW.get(h.get("kind") or "", [])), cur, intro=intro)
+        val = _preset_choice("pre-approved" if preapproves(h) else "tools allow", list(_KIND_ALLOW.get(h.get("kind") or "", [])), cur, intro=intro)
         if val is None or val == cur:
             return False
         if val:
@@ -5782,7 +6289,8 @@ def preview_harness_launch(cat: dict, h: dict, root: str = "") -> None:
     if model:
         print(f"  {paint('model:', SECONDARY):<18} {paint(model, INK)}")
     if allow:
-        print(f"  {paint('tools allow:', SECONDARY):<18} {paint(allow, MUTED)}")
+        label = "pre-approved:" if preapproves(h) else "tools allow:"
+        print(f"  {paint(label, SECONDARY):<18} {paint(allow, MUTED)}")
     if deny:
         print(f"  {paint('tools deny:', SECONDARY):<18} {paint(deny, MUTED)}")
     print(f"  {paint('session id:', SECONDARY):<18} {paint(session, FAINT)}")
@@ -5869,12 +6377,12 @@ def verify_harness_interactive(cat: dict, h: dict) -> None:
             print(f"  {paint('WARN', GOLD, bold=True)}  tools_allow set but tools_allow_flag missing")
 
     deny = h.get("tools_deny")
-    deny_flag = h.get("tools_deny_flag") or (_KIND_TOOL_FLAGS.get(h.get("kind") or "") or (None, None))[1]
+    deny_flag = h.get("tools_deny_flag")  # the row's own: a launch reads nothing else
     if deny:
         if deny_flag:
             print(f"  {paint(' OK ', GREEN, bold=True)}  tools deny flag: {paint(str(deny_flag), INK)}")
         else:
-            print(f"  {paint('WARN', GOLD, bold=True)}  tools_deny set but tools_deny_flag missing")
+            print(f"  {paint('WARN', GOLD, bold=True)}  tools_deny set but tools_deny_flag missing: a launch is refused")
 
     misses = flag_probe(h)
     if misses is None:
@@ -6103,18 +6611,315 @@ def spec_argv(cat: dict, h: dict, spec: LaunchSpec) -> list[str]:
                       dirs=spec.dirs or None)
 
 
+def _agent_command(cat: dict, h: dict, spec: LaunchSpec, mode: str = "tab") -> tuple[list[str], str]:
+    """The command the agent (or its wrapper) parses, before any wall or uid
+    wrapper is put around it, and the session id this launch runs under (""
+    when the agent picks its own id)."""
+    if mode == "here":
+        return here_command(cat, h, spec.name, *spec.launch_args(), resume_id=spec.resume_id,
+                            extra=spec.extra or None, effort=spec.effort, dirs=spec.dirs or None)
+    refuse_lost_deny(h, spec.deny)
+    argv = spec_argv(cat, h, spec)
+    return ([h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv]), spec.resume_id
+
+
 def spec_command(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab") -> list[str]:
     """The command line this spec runs, uid drop included. In this terminal a new
     session id is shown as `<new id>`; cowbell picks the real one at launch."""
-    if mode == "here":
-        cmd, session = here_command(cat, h, spec.name, *spec.launch_args(), resume_id=spec.resume_id,
-                                    extra=spec.extra or None, effort=spec.effort, dirs=spec.dirs or None)
-        if session and session != spec.resume_id:
-            cmd = ["<new id>" if p == session else p for p in cmd]
-    else:
-        argv = spec_argv(cat, h, spec)
-        cmd = [h["command"], *argv] if is_wrapper(h) else [h["kind"], *argv]
+    cmd, session = _agent_command(cat, h, spec, mode)
+    if session and session != spec.resume_id:
+        cmd = ["<new id>" if p == session else p for p in cmd]
     return unix_confine(cat, root, cmd, h=h)
+
+
+def command_words(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab") -> list[str]:
+    """The displayed words of the command line, each one quote-checked the way
+    the sheet checks it — so a refusal the command area shows is raised here."""
+    return [w if w == "<new id>" else shell_join([w])
+            for w in spec_command(cat, h, spec, root, mode)]
+
+
+# Limit-enforcement classes: who actually holds a limit the sheet shows.
+#   os        — the kernel holds it: a real drop to another unix account, a nono
+#               wall, codex --sandbox read-only/workspace-write (for the
+#               commands codex runs, except those an approval or a codex rules
+#               file lets out: the sheet says "os, with exceptions").
+#   agent     — only the launched program's own code honours it: a permission
+#               flag cowbell recognizes carrying a value it knows is not a
+#               bypass; a flag that removes tools (--tools, a deny flag).
+#   requested — merely asked for: the agent has no flag for it, a wrapper
+#               script may ignore the appended argv, or the argv carries no
+#               permission flag whose value cowbell can vouch for.
+#   ""        — the row sets no limit: --add-dir and claude's --allowedTools
+#               grant something, so their rows carry no class; a bypass lane shows "no limit" wording,
+#               never a class that sounds protective.
+# Unknown kinds and hand-edited argv fall to the weaker class, never up to os.
+ENFORCE_CLASSES = ("requested", "agent", "os")
+_CLASS_RANK = {"": 0, "requested": 1, "agent": 2, "os": 3}
+LIMIT_ROWS = ("lane", "allow", "deny", "runs_as")
+
+# Flags that let the named tools run without asking and leave every other tool in place:
+# "To restrict which tools are available, use --tools instead" (Claude Code CLI reference).
+# grok documents --allowedTools as an alias of Claude Code's flag.
+_PREAPPROVE_FLAGS = ("--allowedTools", "--allowed-tools")
+
+
+def preapproves(h: dict) -> bool:
+    """This harness's allow flag skips prompts for the named tools; it removes none."""
+    return not is_wrapper(h) and h.get("tools_allow_flag") in _PREAPPROVE_FLAGS
+
+# Lane argv words meaning "no prompts, no wall" — alone, or as the value of a
+# --flag=value pair (codex -c sandbox_mode=danger-full-access).
+_BYPASS_WORDS = {
+    "--always-approve", "--auto-approve", "--accept-all", "--yolo",
+    "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
+    "yolo", "bypasspermissions", "danger-full-access",
+}
+
+
+def _argv_is_bypass(argv: list) -> bool:
+    """Any word in the agent-side argv that opens the gates: a known bypass flag
+    or value, any flag whose name spells 'bypass', or a known value in a --flag=value
+    pair (codex -c sandbox_mode=danger-full-access). A word that merely contains
+    'bypass' — a prompt word, --add-dir /src/bypass — is not one."""
+    for x in argv:
+        a = str(x).lower()
+        if (a in _BYPASS_WORDS or ("=" in a and a.rsplit("=", 1)[-1] in _BYPASS_WORDS)
+                or (a.startswith("-") and "bypass" in a.split("=", 1)[0])):
+            return True
+    return False
+
+
+# The flag that carries a kind's permissions setting, the values cowbell knows
+# are not a bypass, and whether the kind's parser is known to read the
+# --flag=value spelling. The agent takes the last occurrence. A comma list of
+# tool words for pi --tools only ever narrows the toolset, so a well-formed
+# list counts. A kind with no entry, a launch whose argv has none of these
+# flags, and a value not listed are all merely "requested".
+#
+# --flag=value counts only where its parsing is on record: grok is a clap app
+# (clap splits it; grok-build crates/codegen/xai-grok-shell cli.rs
+# #[arg(long = "permission-mode")]), while pi's parseArgs matches "--tools"/"-t"
+# literally and files "--tools=read" under unknownFlags (pi-mono
+# packages/coding-agent/src/cli/args.ts), and claude and omp document only the
+# separate form (code.claude.com cli-reference; oh-my-pi docs/cli-reference.md).
+_TOOLS_VALUE = re.compile(r"[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*")
+_PERMISSION_FLAG = {
+    "claude": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk"}, False),
+    "grok": ("--permission-mode", {"default", "plan", "acceptEdits", "dontAsk", "auto"}, True),
+    "pi": ("--tools", _TOOLS_VALUE, False),
+    "omp": ("--approval-mode", {"always-ask", "write"}, False),
+}
+
+
+def _last_flag_value(argv: list, flag: str, eq: bool = True) -> str | None:
+    """The value `flag` last takes in agent-side argv ("" when it trails with
+    none, None when absent). The --flag=value spelling counts only for a parser
+    known to read it (eq)."""
+    found = None
+    for i, x in enumerate(argv):
+        a = str(x)
+        if a == flag:
+            found = str(argv[i + 1]) if i + 1 < len(argv) else ""
+        elif eq and a.startswith(flag + "="):
+            found = a.split("=", 1)[1]
+    return found
+
+
+def _permission_flag_class(kind: str, argv: list) -> str:
+    """'agent' when kind's permission flag is present in argv with a value
+    cowbell knows is not a bypass; 'requested' when the kind is unknown, the
+    flag is absent, or the value is one cowbell cannot vouch for."""
+    entry = _PERMISSION_FLAG.get(kind)
+    if not entry:
+        return "requested"
+    value = _last_flag_value(argv, entry[0], eq=entry[2])
+    if value is None:
+        return "requested"
+    accepted = entry[1]
+    ok = bool(accepted.fullmatch(value)) if hasattr(accepted, "fullmatch") else value in accepted
+    return "agent" if ok else "requested"
+
+
+def _codex_lane_class(argv: list) -> str:
+    """Class a codex launch by the sandbox its final argv asks for: a read-only or
+    workspace-write mode is a kernel wall, no sandbox is no limit, and anything else (an
+    unknown mode, a permission profile, no sandbox flag) is merely requested: codex's own
+    defaults and profiles are not cowbell's to claim."""
+    return {"none": "", "sandboxed": "os"}.get(_codex_sandbox_state(argv), "requested")
+
+
+def _spec_is_bypass(cat: dict, h: dict, spec: LaunchSpec) -> bool:
+    """The argv this spec builds carries a known bypass word, or leaves codex with no sandbox."""
+    try:
+        argv = spec_argv(cat, h, spec)
+        return _argv_is_bypass(argv) or (h.get("kind") == "codex" and _codex_sandbox_state(argv) == "none")
+    except SystemExit:
+        return False  # extra dirs the agent cannot see
+
+
+def _lane_class(cat: dict, h: dict, spec: LaunchSpec) -> str:
+    """Who holds the permissions lane the spec asks for, classified from the
+    agent-side argv the launch builds — lane words, tool and directory flags,
+    and the passthrough after `--` — never from the lane name alone. A known
+    bypass anywhere is no limit; what cowbell cannot vouch for is requested."""
+    if not (spec.lane or ""):
+        return ""
+    try:
+        argv = spec_argv(cat, h, spec)
+    except SystemExit:
+        return "requested"
+    if _argv_is_bypass(argv):
+        return ""  # a bypass word anywhere: claim nothing, even where an earlier flag may win
+    kind = h.get("kind") or ""
+    if is_wrapper(h):
+        # A wrapper may ignore appended argv — but a lane that appended nothing
+        # asks the agent for nothing: no limit, not merely unverifiable.
+        own = cat.get("lanes", {}).get(kind, {}).get(spec.lane) or []
+        return "requested" if spec.lane == (h.get("lane") or "") and own else ""
+    if kind == "codex":
+        return _codex_lane_class(argv)
+    if spec.lane == "red":
+        return ""
+    cls = _permission_flag_class(kind, argv)
+    if cls == "agent":
+        # The class is what the lane's own argv earns, so the value in force
+        # must be the lane's own: another flag on the same word (pi's
+        # tools_allow_flag is --tools too) may have overwritten it — vouch
+        # only when the value the agent sees is still the lane's.
+        flag, _acc, eq = _PERMISSION_FLAG[kind]
+        lane_words = (cat.get("lanes") or {}).get(kind, {}).get(spec.lane) or []
+        own = _last_flag_value(lane_words, flag, eq=eq)
+        if own is not None and _last_flag_value(argv, flag, eq=eq) != own:
+            cls = "requested"
+    return cls
+
+
+def _runs_as_target(cat: dict, h: dict, root: str) -> dict:
+    """(uid, prof, door) the `runs as` row reports, resolved exactly as the
+    launch resolves it: confine_target applies the harness's own cwd before the
+    place is chosen. A resolution the launch refuses still names the configured
+    account, flagged so the row labels it `requested`, never os."""
+    try:
+        t = confine_target(cat, root, h)
+        return {"uid": t["uid"], "prof": t["prof"], "door": t["door"], "ok": True}
+    except SystemExit:
+        try:
+            root = launch_root(cat, root, h)
+        except SystemExit:
+            pass
+        pl = place_for(cat, root)
+        uid = (str((h or {}).get("unix_user") or "")
+               or str((pl or {}).get("unix_user") or "")
+               or str((cat.get("defaults") or {}).get("unix_user") or "")).strip()
+        return {"uid": uid, "prof": "", "door": False, "ok": False}
+
+
+def _account_level_class(uid: str, prof: str, door: bool) -> str:
+    """The runs_as class one resolved (account, wall, door) earns: os for a
+    nono wall, requested for a door, an account this host cannot name, or a drop
+    with no wall (the launch refuses it), "" when no account is configured."""
+    if not uid:
+        return ""
+    if door:
+        return "requested"
+    try:
+        import pwd
+        drop = pwd.getpwnam(uid).pw_uid != os.geteuid()
+    except (ImportError, KeyError):
+        return "requested"
+    if prof:
+        return "os"
+    return "requested" if drop else ""
+
+
+def _runs_as_class(cat: dict, h: dict, root: str) -> str:
+    """os when the account boundary is kernel-held — a nono wall, with or without a
+    drop to another uid. A door, a resolution the launch refuses, and an account this
+    host cannot name are only requested: cowbell cannot verify any of them, so
+    it claims less (the launch still refuses; the sheet labels a door, not
+    plain os)."""
+    t = _runs_as_target(cat, h, root)
+    if not t["ok"]:
+        return "requested"
+    return _account_level_class(t["uid"], t["prof"], t["door"])
+
+
+def _catalog_runs_as_natural(cat: dict, h: dict) -> str:
+    """`catalog --check`'s read of the natural runs_as class: the harness's own
+    account level when it names one, else the strongest a place or [defaults]
+    could supply — confine_target resolves all three the same way."""
+    def level(d):
+        return (str(d.get("unix_user") or "").strip(),
+                str(d.get("nono_profile") or "").strip(),
+                str(d.get("wall") or "").strip() == "door")
+    if level(h or {})[0]:
+        return _account_level_class(*level(h or {}))
+    best = ""
+    for d in list((places(cat) or {}).values()) + [cat.get("defaults") or {}]:
+        cls = _account_level_class(*level(d))
+        if _CLASS_RANK[cls] > _CLASS_RANK[best]:
+            best = cls
+    return best
+
+
+def _natural_class(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
+    """The class a row's own settings earn, before any `enforce` override."""
+    if key == "lane":
+        return _lane_class(cat, h, spec)
+    if key in ("allow", "deny"):
+        val = spec.allow if key == "allow" else spec.deny
+        if not val:
+            return ""
+        # a pre-approval is no limit, and a bypass launch limits nothing the allow row
+        # names; deny still binds
+        if key == "allow" and (preapproves(h) or _spec_is_bypass(cat, h, spec)):
+            return ""
+        flag = h.get(f"tools_{key}_flag")
+        if is_wrapper(h) or not flag or (key == "allow" and flag != "--tools"):
+            return "requested"  # an allow flag cowbell does not know may only skip prompts
+        return "agent"
+    if key == "runs_as":
+        return _runs_as_class(cat, h, root)
+    return ""
+
+
+# Rows a word after `--` can silently re-set: a dash-word there means cowbell
+# vouches for nothing it could change.
+_FLAG_ROWS = ("lane", "allow", "deny")
+
+
+def limit_enforcement(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
+    """Who holds the limit a sheet row sets: "os", "agent", "requested", or ""
+    when the row sets no limit. A row's `enforce` table may override — but only
+    downward: a config file must not be able to claim protection."""
+    cls = _natural_class(cat, h, key, spec, root)
+    ov = h.get("enforce")
+    if isinstance(ov, dict):
+        want = ov.get(key)
+        if isinstance(want, str) and want in ENFORCE_CLASSES and _CLASS_RANK[want] < _CLASS_RANK[cls]:
+            cls = want
+    # A word after `--` that reads as a flag could re-set any of these rows; a plain word can
+    # still join a list flag just before it (claude --disallowedTools Bash Read).
+    extra = [str(w) for w in spec.extra or []]
+    if key in _FLAG_ROWS and _CLASS_RANK[cls] > _CLASS_RANK["requested"] and \
+            (any(w.startswith("-") for w in extra) or (extra and key != "lane")):
+        cls = "requested"
+    return cls
+
+
+def _limit_tag(cat: dict, h: dict, key: str, spec: LaunchSpec, root: str) -> str:
+    """The suffix a limit row carries in the sheet: the class word, "no limit"
+    for a lane the row asks to bypass, or "door (own sandbox)" for a command
+    that raises its own wall — never a tag that sounds protective."""
+    if key == "runs_as" and _runs_as_target(cat, h, root)["door"]:
+        return "door (own sandbox)"
+    cls = limit_enforcement(cat, h, key, spec, root)
+    if not cls:
+        return "no limit" if key == "lane" and (spec.lane or "") else ""
+    if key == "lane" and cls == "os":
+        return "os, with exceptions"  # codex_notes names them
+    return cls
 
 
 def sheet_fields(cat: dict, h: dict, spec: LaunchSpec, root: str,
@@ -6135,8 +6940,9 @@ def sheet_fields(cat: dict, h: dict, spec: LaunchSpec, root: str,
     if not is_wrapper(h) or h.get("lane"):
         rows.append(("lane", "permissions", spec.lane or "agent default", spec.lane != d.lane))
     if h.get("tools_allow_flag") and not is_wrapper(h):
-        rows.append(("allow", "tools allow", spec.allow or "all", spec.allow != d.allow))
-    if h.get("tools_deny_flag") and not is_wrapper(h):
+        label, empty = ("pre-approved", "none") if preapproves(h) else ("tools allow", "all")
+        rows.append(("allow", label, spec.allow or empty, spec.allow != d.allow))
+    if spec.deny or (h.get("tools_deny_flag") and not is_wrapper(h)):  # a set list always shows, so it can be cleared
         rows.append(("deny", "tools deny", spec.deny or "none", spec.deny != d.deny))
     if h.get("add_dir_flag"):
         shown = ", ".join(tilde(x) for x in spec.dirs) if spec.dirs else "none"
@@ -6176,16 +6982,33 @@ def sheet_body(cat: dict, h: dict, spec: LaunchSpec, root: str, mode: str = "tab
     for k, label, shown, changed in sheet_fields(cat, h, spec, root, base):
         rows.append(len(body))
         keys.append(k)
-        shown = _middle_cut(shown, max(12, cols - 24))
-        body.append(f"     {paint(f'{label:<14}', SECONDARY)} {_sheet_value(k, shown, changed)}")
-    uid = (h.get("unix_user") or (place_for(cat, root) or {}).get("unix_user") or "")
+        tag = _limit_tag(cat, h, k, spec, root)
+        suffix = f" · {tag}" if tag else ""
+        shown = _middle_cut(shown, max(12, cols - 24 - len(suffix)))
+        body.append(f"     {paint(f'{label:<14}', SECONDARY)} {_sheet_value(k, shown, changed)}"
+                    f"{paint(suffix, FAINT)}")
+    uid = _runs_as_target(cat, h, root)["uid"]
     runs_as = f"{'runs as':<14}"
+    who = uid or os.environ.get("USER") or "you"
+    tag = _limit_tag(cat, h, "runs_as", spec, root)
+    if tag == "door (own sandbox)" and \
+            len(f"     {runs_as} {who} · door (own sandbox, not verified)") <= cols:
+        tag = "door (own sandbox, not verified)"  # cowbell does not check the door — say so when it fits
+    suffix = f" · {tag}" if tag else ""
     body.append(f"     {paint(runs_as, SECONDARY)} "
-                f"{paint(uid, GOLD) if uid else paint(os.environ.get('USER') or 'you', FAINT)}")
+                f"{paint(uid, GOLD) if uid else paint(who, FAINT)}"
+                f"{paint(suffix, FAINT)}")
     try:
-        words = [w if w == "<new id>" else shell_join([w]) for w in spec_command(cat, h, spec, root, mode)]
+        words = command_words(cat, h, spec, root, mode)
         chunks = _wrap_words(words, max(20, cols - 6))
         cmd = [f"  {paint('$', FAINT)} {paint(chunks[0], MUTED)}"] + [f"    {paint(c, MUTED)}" for c in chunks[1:]]
+        # the agent-side command, never the confined one: `nono run … --` and
+        # `agent-run … --` put a `--` before the flags the caveat scans
+        note = lane_caveat(h, _agent_command(cat, h, spec, mode)[0])
+        for n in [note] + codex_notes(h, _agent_command(cat, h, spec, mode)[0], bool(spec.dirs),
+                                      bool(_runs_as_target(cat, h, root)["prof"])):
+            if n:
+                cmd.append(f"  {paint('!', GOLD)} {paint(_middle_cut(n, max(12, cols - 6)), FAINT)}")
     except SystemExit as e:
         cmd = [f"  {paint(str(e), RED)}"]
     return body, rows, keys, cmd
@@ -6277,12 +7100,13 @@ def sheet_edit(cat: dict, h: dict, spec: LaunchSpec, key_: str, root: str, taken
             if j is not None:
                 spec.lane = LANES[j]
         elif key_ == "allow":
-            spec.allow = ask("  tools allow (empty = all): ", spec.allow)
+            spec.allow = ask("  tools that run without asking (empty = none): " if preapproves(h)
+                             else "  tools allow (empty = all): ", spec.allow, blank=True)
         elif key_ == "deny":
-            spec.deny = ask("  tools deny (empty = none): ", spec.deny)
+            spec.deny = ask("  tools deny (empty = none): ", spec.deny, blank=True)
         elif key_ == "dirs":
             cur = ", ".join(tilde(x) for x in spec.dirs)
-            raw = ask("  other directories, comma-separated (empty = none): ", cur)
+            raw = ask("  other directories, comma-separated (empty = none): ", cur, blank=True)
             spec.dirs = parse_dirs(raw.split(","))
         elif key_ == "seat":
             found = seat_file(root)
@@ -6465,11 +7289,16 @@ def wizard(ctx: Ctx, cat: dict, root: str) -> bool:
         verdicts = dict(zip([h["id"] for h in hs], pool.map(lambda h: trust_match(h["trust_tool"], root), hs)))
     note = {"blocked": paint("  ⊘ blocked here", RED), "overprivilege": paint("  ! more reach than needed", FAINT)}
     rows = []
-    for h in hs:
+    for i, h in enumerate(hs):
         ok = installed(h)
         hid, desc = f"{h['id']:<22}", h.get("title", "") if ok else "not installed"
-        rows.append(f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
-                    f"{note.get(verdicts[h['id']]['verdict'], '')}")
+        line = (f"{paint(hid, SECONDARY if ok else FAINT)} {paint(desc, MUTED if ok else FAINT)}"
+                f"{note.get(verdicts[h['id']]['verdict'], '')}")
+        cell = _runs_as_text(*_runs_as(cat, h, root))
+        # choose() draws "  <key>  " before the row and marks the first one; it does not wrap
+        around = 4 + len(ANSI_RE.sub("", key(i + 1))) + (len("   default") if i == 0 else 0)
+        room = shutil.get_terminal_size((84, 24)).columns - around - len(ANSI_RE.sub("", line))
+        rows.append(line + (paint(_cut_who("  " + cell, room), FAINT) if cell else ""))
     intro = f"{paint('new tab in' if ctx.mode != 'here' else 'in this terminal ·', FAINT)} {paint(tilde(root), TEAL)}"
     if not tui_ok():
         print(f"\n  {intro}")
@@ -6599,7 +7428,9 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
     """Running agents go on the roster as they are seen, so they can be resumed later. No adopt step.
 
     A cold sitting whose session, name+cwd, or unique cwd matches is rebound
-    instead of minting a second name (herdr-dev-2).
+    instead of minting a second name (herdr-dev-2). Rows made here carry no
+    boundary — only a launch cowbell made writes the ledger, keyed by session id,
+    so a session that already has a record keeps it however its row is rebound.
     """
     taken = {r["name"] for r in rows}
     live_ids = {str(x.get("pane_id") or "") for x in reg["live"] if x.get("pane_id")}
@@ -6608,7 +7439,9 @@ def remember_live(reg: dict, rows: list[dict]) -> int:
     for r in reg["live"]:
         if r.get("on_roster") or not r.get("session_id"):
             continue
-        cold = [x for x in rows if not x.get("pane_id") or str(x.get("pane_id") or "") not in live_ids]
+        # a row still waiting for its own session id is not another session's to take
+        cold = [x for x in rows if "pending_boundary" not in x
+                and (not x.get("pane_id") or str(x.get("pane_id") or "") not in live_ids)]
         hit = _reclaim_cold(r, cold)
         if hit:
             bind_sitting(hit, r)
@@ -6682,7 +7515,7 @@ def picker(ctx: Ctx, cat: dict) -> int:
             term = shutil.get_terminal_size((84, 24))
             width = min(term.columns, 100)
             choices = picker_choices(reg, rows, ctx.workspace_id, ws_labels, expanded,
-                                     lines=term.lines, width=width)
+                                     lines=term.lines, width=width, cat=cat, root=root)
             text = render_picker(reg, choices, top, wider, width=width)
             can_widen = bool(top and wider is not None and wider > len(reg["live"]))
             if tui:
@@ -6859,7 +7692,7 @@ def choose_host(herdr_up: bool, env=None) -> Ctx:
 
 NEW_OPTS = frozenset({
     "harness", "model", "effort", "add-dir", "lane", "allow", "deny", "name", "place", "root",
-    "spawn", "pen", "split", "no-seat", "no-focus", "yes", "y", "help", "h",
+    "spawn", "pen", "split", "no-seat", "no-focus", "yes", "y", "dry-run", "help", "h",
 })
 
 
@@ -6928,6 +7761,7 @@ def new_usage(file=None) -> None:
     print("  --split         Split a pane instead of opening a new tab", file=file)
     print("  --no-seat       Do not attach a seat file", file=file)
     print("  --no-focus      Do not focus the new pane", file=file)
+    print("  --dry-run       Print the launch sheet and the exact command; start nothing", file=file)
     print("  -y, --yes       Accepted and unused; this path has no prompt", file=file)
     print("  -h, --help      Print this usage and exit", file=file)
     print("Tokens after -- are passed to the harness. Any other flag exits 2.", file=file)
@@ -7014,7 +7848,8 @@ def main(argv: list[str]) -> int:
                 extra=extra_pos + passthrough, focus=not opts.get("no-focus"),
                 place=opts.get("place", ""), spawn=bool(opts.get("spawn")), pen=bool(opts.get("pen")),
                 split=bool(opts.get("split")), effort=opts.get("effort", ""),
-                dirs=[d for d in (opts.get("add-dir") or "").split(",") if d])
+                dirs=[d for d in (opts.get("add-dir") or "").split(",") if d],
+                dry_run=bool(opts.get("dry-run")))
         return 0
     opts, pos = parse_flags(rest)
     want_help = opts.get("help") or opts.get("h") or (pos and pos[0] in ("-h", "--help"))
